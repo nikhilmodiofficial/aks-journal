@@ -1,3 +1,7 @@
+import java.net.URL
+import java.security.MessageDigest
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -20,7 +24,9 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions { jvmTarget = "17" }
+    kotlin {
+        compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }
+    }
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -57,7 +63,7 @@ val downloadSpeechRuntime by tasks.registering {
             if (destination.exists() && gitBlobSha(destination.readBytes()) == expectedGitBlobSha) return@forEach
             val url = "https://raw.githubusercontent.com/udgamlabs/shruti/$shrutiCommit/examples/browser/needle/$fileName"
             logger.lifecycle("Fetching pinned local speech runtime asset: $fileName")
-            val bytes = java.net.URL(url).openStream().use { it.readBytes() }
+            val bytes = URL(url).openStream().use { it.readBytes() }
             val actualSha = gitBlobSha(bytes)
             check(actualSha == expectedGitBlobSha) { "$fileName checksum mismatch: $actualSha" }
             destination.writeBytes(bytes)
@@ -66,7 +72,7 @@ val downloadSpeechRuntime by tasks.registering {
 }
 fun gitBlobSha(bytes: ByteArray): String {
     val prefix = "blob ${bytes.size}\u0000".toByteArray(Charsets.UTF_8)
-    val digest = java.security.MessageDigest.getInstance("SHA-1")
+    val digest = MessageDigest.getInstance("SHA-1")
     digest.update(prefix); digest.update(bytes)
     return digest.digest().joinToString("") { "%02x".format(it) }
 }
