@@ -3,8 +3,6 @@ name: Aks Android
 on:
   push:
     branches: [main]
-    paths:
-      - ".source-parts/part-12.b64"
   workflow_dispatch:
 
 permissions:
@@ -19,10 +17,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Import complete source archive
+      - name: Import complete source archive (one-time)
         shell: bash
         run: |
           set -euo pipefail
+          if [[ -f app/build.gradle.kts ]]; then
+            echo "Aks source is already imported; skipping archive extraction."
+            exit 0
+          fi
           cat .source-parts/part-*.b64 | base64 --decode > /tmp/aks-source.tar.xz
           echo "3a9ca307c406d2fb5ec34db2ddc76abe67ab98a6bca656b07699be115e9b52de  /tmp/aks-source.tar.xz" | sha256sum --check
           mkdir -p /tmp/aks-source
