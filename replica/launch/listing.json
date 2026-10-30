@@ -1,0 +1,12 @@
+{
+  "status": "draft_not_submitted",
+  "title": "Aks Journal",
+  "shortDescription": "A private offline journal for writing, voice notes and exports.",
+  "fullDescription": "Aks is a calm personal journal for Android. Write or record entries, revisit them locally, and export a single entry or your full journal. On-device speech recognition is used where available, with an optional offline Hindi, English and Hinglish speech pack. Your journal stays in app-private storage; there is no account, cloud sync or subscription in this personal edition.",
+  "claimsToVerifyBeforePublication": [
+    "Verify actual offline Hindi and English recognition on supported device models.",
+    "Verify current Android permission and privacy form requirements.",
+    "Complete trademark and store-name checks for Aks."
+  ],
+  "not_submitted": true
+}

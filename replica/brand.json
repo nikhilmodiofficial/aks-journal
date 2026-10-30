@@ -1,0 +1,8 @@
+{
+  "name": "Aks",
+  "avoid": ["Reflectr", "Dearly"],
+  "domains": ["reflectr.ai", "dearlyjournal.com"],
+  "colors": ["#282B4A", "#EEEEDA"],
+  "trademarkChecks": "not performed; personal sideload only",
+  "assets": "Original minimal vector icon and wordmark treatment. No competitor artwork, paid font or licensed stock imagery."
+}
