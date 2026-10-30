@@ -1,0 +1,107 @@
+name: Aks Android
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".source-parts/part-12.b64"
+      - "app/**"
+      - "*.gradle.kts"
+      - "gradle.properties"
+      - "gradlew"
+      - "gradlew.bat"
+      - ".github/workflows/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: aks-android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unpack-and-build:
+    name: Import source, audit and build APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Import complete source archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f .source-parts/part-12.b64 ]]; then
+            cat .source-parts/part-*.b64 | base64 --decode > /tmp/aks-source.tar.xz
+            (cd .source-parts && sha256sum -c SHA256SUMS)
+            mkdir -p /tmp/aks-source
+            tar -xJf /tmp/aks-source.tar.xz -C /tmp/aks-source --strip-components=1
+            cp -a /tmp/aks-source/. .
+            rm -rf .source-parts
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -A
+            if ! git diff --cached --quiet; then
+              git commit -m "Import complete Aks Android project"
+              git push origin HEAD:main
+            fi
+          fi
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+
+      - name: Install Android SDK platform
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+
+      - name: Set up Gradle and dependency submission
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          gradle-version: "8.14.6"
+          dependency-graph: generate-and-submit
+
+      - name: Run source and design audits
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/audit.py
+          python3 replica/design/contrast.py
+          python3 replica/diff/parity.py replica/features.csv
+          python3 replica/brand/sweep.py app
+          node --check app/src/main/assets/www/app.js
+          node --check app/src/main/assets/www/shruti-worker.js
+
+      - name: Run Android Lint and assemble debug APK
+        run: gradle --no-daemon --stacktrace :app:lintDebug :app:assembleDebug
+
+      - name: Verify APK signature and checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$APK"
+          sha256sum "$APK" | tee app-debug.apk.sha256
+          ls -lh "$APK"
+
+      - name: Upload installable APK and lint report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: aks-moto-g54-debug-apk
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app-debug.apk.sha256
+            app/build/reports/lint-results-debug.html
+          if-no-files-found: error
+          retention-days: 30
