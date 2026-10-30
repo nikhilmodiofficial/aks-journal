@@ -1,30 +1,35 @@
-# Aks
+# Aks — private, offline-first journaling
 
-Private, offline-first Android journaling app for personal use.
+Aks is a personal Android journal, designed for local storage and everyday use.
 
-## One-time setup to generate the APK
+## Get the Android app
 
-The source bundle is supplied separately because the connected GitHub file-write interface cannot upload binary archives.
+Open **[GitHub Releases](https://github.com/nikhilmodiofficial/aks-journal/releases)** and download `app-debug.apk` from the latest successful build. Verify it with the accompanying `app-debug.apk.sha256` file.
 
-1. Download `aks-journal-source.tar.xz` from this ChatGPT conversation.
-2. In this repository, choose **Add file → Upload files**.
-3. Upload the archive to the repository root, keeping the exact filename `aks-journal-source.tar.xz`.
-4. Commit it to `main`. The **Build and publish Aks APK** workflow starts automatically.
+The APK is debug-signed for personal sideload testing. It is not a Play Store release build.
 
-The workflow verifies this SHA-256 before extracting the archive:
+## Build pipeline
 
-`1c848bfa4206cfca1575cc3a5328addd82a336a70f97b82ba24b753d0c7cd05f`
+A push to `main` runs:
+- source and design checks;
+- JavaScript syntax checks;
+- Android Lint;
+- Gradle build for Android SDK 36;
+- APK signature verification and SHA-256 generation;
+- artifact upload and a versioned GitHub Release.
 
-It then runs source checks, Android Lint, builds and verifies the debug APK, installs the source tree into this repository, and publishes the APK plus source ZIP as a GitHub Release.
+The workflow uses pinned GitHub Actions and the Gradle 8.14.6 build environment.
 
-## Download
+## Product and privacy
 
-After a successful run:
-- **Releases:** download `app-debug.apk` for installation on your Moto G54 5G.
-- **Actions → workflow run → Artifacts:** download the APK, SHA-256 file, source ZIP and lint report.
+- No journal account, backend, sync, analytics, ads or cloud AI.
+- Journal entries and voice notes are stored locally with encryption.
+- Android on-device speech recognition is preferred; optional Shruti speech pack supports Hindi, English and Hinglish and is downloaded only when explicitly enabled.
+- Offline device voices are used for text-to-speech.
+- Search and Ask retrieve passages from the user's own entries; no hosted LLM is required.
+- Individual and full-journal exports are available, plus encrypted backup and restore.
+- Daily, weekly and fortnightly export reminders.
 
-The APK is debug-signed for personal sideload testing. It is not a Play Store release build. The optional Shruti speech pack downloads only after you explicitly enable it in the app; the model is not bundled in the APK.
+See [SECURITY.md](SECURITY.md), [PRIVACY_POLICY.md](PRIVACY_POLICY.md), [TERMS_OF_USE.md](TERMS_OF_USE.md) and [replica/architecture.md](replica/architecture.md).
 
-## Privacy
-
-Keep this repository private. Aks is designed for local-only journal storage and does not use an app backend, account, analytics SDK, cloud AI API or sync service.
+Keep this repository private: its source is not itself encrypted journal data, but it is intended as your personal app project.
