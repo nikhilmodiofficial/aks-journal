@@ -134,6 +134,7 @@ jobs:
         run: |
           set -euo pipefail
           SDK="$ANDROID_HOME"; BIN="$SDK/cmdline-tools/latest/bin"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"; mkdir -p "$ANDROID_AVD_HOME"
           yes | "$BIN/sdkmanager" --licenses >/dev/null || true
           "$BIN/sdkmanager" "emulator" "platform-tools" "system-images;android-34;google_apis;x86_64" >/dev/null
           echo no | "$BIN/avdmanager" create avd -n aks -k "system-images;android-34;google_apis;x86_64" -d pixel_6

@@ -104,6 +104,7 @@ fun SettingsScreen(model: AksModel, host: Host, nav: Nav) {
     var password by remember { mutableStateOf<String?>(null) } // "backup" | "restore:<uri>"
     var restoreUri by remember { mutableStateOf<android.net.Uri?>(null) }
     var deleteAll by remember { mutableStateOf(false) }
+    var removePack by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
         SubHeader("Settings", nav)
@@ -115,7 +116,7 @@ fun SettingsScreen(model: AksModel, host: Host, nav: Nav) {
                     engineReady -> "Installed (Shruti, 29.5 MB). Converts voice notes to text; Hindi, English and Hinglish."
                     else -> "Needed to convert voice notes to text. 29.5 MB, downloaded once, then fully offline."
                 }) {
-                    if (download == null) TextButton(onClick = { if (engineReady) model.removeEngine() else model.installEngine() }) { Text(if (engineReady) "Remove" else "Install") }
+                    if (download == null) TextButton(onClick = { if (engineReady) removePack = true else model.installEngine() }) { Text(if (engineReady) "Remove" else "Install") }
                 }
                 download?.let { LinearProgressIndicator(progress = { it }, modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.tertiary) }
             }
@@ -171,6 +172,8 @@ fun SettingsScreen(model: AksModel, host: Host, nav: Nav) {
             password = null; restoreUri?.let { model.restore(it, pw) }; restoreUri = null
         }
     }
+    if (removePack) Confirm("Remove the speech pack?", "Voice notes stay. Converting them to text will need the 29.5 MB download again.", "Remove",
+        onYes = { removePack = false; model.removeEngine() }, onNo = { removePack = false })
     if (deleteAll) DeleteAllDialog(onDismiss = { deleteAll = false }) { deleteAll = false; model.deleteEverything() }
 }
 
