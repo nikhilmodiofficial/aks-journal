@@ -34,6 +34,7 @@ class AudioStore(context: Context) {
     }
     fun read(id: String): ByteArray? = file(id).takeIf { it.isFile }?.let { KeyBox.decrypt(it.readBytes()) }
     fun delete(id: String) { file(id).delete() }
+    fun rename(from: String, to: String) { file(to).delete(); check(file(from).renameTo(file(to))) { "Could not restore a recording." } }
     fun deleteAll() { dir.listFiles()?.forEach { it.delete() } }
 }
 
@@ -55,7 +56,7 @@ class Player {
                 override fun getSize() = bytes.size.toLong()
                 override fun close() = Unit
             })
-            setOnCompletionListener { stop(); onDone() }
+            setOnCompletionListener { this@Player.stop(); onDone() }
             prepare(); seekTo(from); start()
         }
     }
@@ -88,11 +89,12 @@ class Recorder(private val cacheDir: File) {
             val buf = ShortArray(SAMPLE_RATE / 10)
             val bytes = ByteBuffer.allocate(buf.size * 2).order(ByteOrder.LITTLE_ENDIAN)
             val window = ShortArray(SAMPLE_RATE * 13); var filled = 0
-            var quietMs = 0
+            var quietMs = 0; var errors = 0
             out.outputStream().buffered().use { stream ->
                 while (running) {
                     val n = record.read(buf, 0, buf.size)
-                    if (n <= 0) continue
+                    if (n <= 0) { if (n < 0 && ++errors > 50) break; Thread.sleep(20); continue }
+                    errors = 0
                     bytes.clear(); for (i in 0 until n) bytes.putShort(buf[i])
                     stream.write(bytes.array(), 0, n * 2); stream.flush()
                     var peak = 0; for (i in 0 until n) peak = max(peak, abs(buf[i].toInt()))
@@ -123,8 +125,10 @@ object AudioCodec {
             setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16_384)
         }
         val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+        var muxer: MediaMuxer? = null; var muxing = false
+        try {
         codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE); codec.start()
-        val muxer = MediaMuxer(out.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        val mux = MediaMuxer(out.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4).also { muxer = it }
         var track = -1; var inputDone = false; var samplesIn = 0L
         val info = MediaCodec.BufferInfo()
         RandomAccessFile(pcm, "r").use { raf ->
@@ -141,17 +145,21 @@ object AudioCodec {
                 }
                 val o = codec.dequeueOutputBuffer(info, 10_000)
                 when {
-                    o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> { track = muxer.addTrack(codec.outputFormat); muxer.start() }
+                    o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> { track = mux.addTrack(codec.outputFormat); mux.start(); muxing = true }
                     o >= 0 -> {
                         val buf = codec.getOutputBuffer(o)!!
-                        if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0 && info.size > 0 && track >= 0) muxer.writeSampleData(track, buf, info)
+                        if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0 && info.size > 0 && track >= 0) mux.writeSampleData(track, buf, info)
                         codec.releaseOutputBuffer(o, false)
                         if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
                     }
                 }
             }
         }
-        codec.stop(); codec.release(); muxer.stop(); muxer.release()
+        check(muxing) { "The audio encoder produced no output." }
+        } finally {
+            runCatching { codec.stop() }; codec.release()
+            muxer?.let { m -> if (muxing) runCatching { m.stop() }; m.release() }
+        }
     }
 
     /** Any stored recording (M4A, or WebM/Opus from the old app) -> 16 kHz mono floats for Shruti. */
@@ -160,7 +168,8 @@ object AudioCodec {
         val t = (0 until ex.trackCount).first { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)!!.startsWith("audio/") }
         ex.selectTrack(t)
         val fmt = ex.getTrackFormat(t)
-        val codec = MediaCodec.createDecoderByType(fmt.getString(MediaFormat.KEY_MIME)!!)
+        val codec = try { MediaCodec.createDecoderByType(fmt.getString(MediaFormat.KEY_MIME)!!) } catch (e: Exception) { ex.release(); throw e }
+        try {
         codec.configure(fmt, null, null, 0); codec.start()
         var rate = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE); var channels = fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
         val out = FloatBuf(); val info = MediaCodec.BufferInfo(); var inDone = false
@@ -189,8 +198,8 @@ object AudioCodec {
                 if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
             }
         }
-        codec.stop(); codec.release(); ex.release()
         return out.toArray()
+        } finally { runCatching { codec.stop() }; codec.release(); ex.release() }
     }
 
     /** Raw PCM wrapped in a WAV header: a last-resort format every phone can play. */

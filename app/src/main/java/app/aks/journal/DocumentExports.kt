@@ -121,19 +121,23 @@ object DocumentExports {
                         .setLineSpacing(5f, 1.18f)
                         .setIncludePad(false)
                         .build()
-                    var offset = 0
-                    do {
+                    // Break pages between lines, never through one.
+                    var first = 0
+                    while (first < layout.lineCount) {
+                        val from = layout.getLineTop(first)
+                        var last = layout.getLineForVertical(from + contentHeight)
+                        if (layout.getLineBottom(last) > from + contentHeight && last > first) last--
                         val page = beginPage()
                         drawPageChrome(page)
                         val canvas = page.canvas
                         canvas.save()
-                        canvas.clipRect(left, top, left + contentWidth, top + contentHeight)
-                        canvas.translate(left, top - offset.toFloat())
+                        canvas.clipRect(left, top, left + contentWidth, top + (layout.getLineBottom(last) - from))
+                        canvas.translate(left, top - from.toFloat())
                         layout.draw(canvas)
                         canvas.restore()
                         document.finishPage(page)
-                        offset += contentHeight
-                    } while (offset < layout.height)
+                        first = last + 1
+                    }
                 }
             }
             document.writeTo(output)

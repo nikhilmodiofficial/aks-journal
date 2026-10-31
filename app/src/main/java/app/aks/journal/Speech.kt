@@ -127,11 +127,11 @@ class ShrutiEngine(private val context: Context) {
     /** Called by the activity; the page needs a window to run its worker. */
     @SuppressLint("SetJavaScriptEnabled")
     fun attach(view: WebView) {
-        reply = null; loaded = false; hello = CompletableDeferred()
+        failPending(); reply = null; loaded = false; hello = CompletableDeferred()
         val loader = WebViewAssetLoader.Builder().addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context)).build()
         view.settings.apply {
             javaScriptEnabled = true; allowFileAccess = false; allowContentAccess = false; domStorageEnabled = false
-            safeBrowsingEnabled = true; javaScriptCanOpenWindowsAutomatically = false; setSupportMultipleWindows(false)
+            safeBrowsingEnabled = false; // Every request is already intercepted; Safe Browsing would contact Google. javaScriptCanOpenWindowsAutomatically = false; setSupportMultipleWindows(false)
         }
         view.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse {
@@ -160,7 +160,14 @@ class ShrutiEngine(private val context: Context) {
         view.loadUrl("https://$HOST/assets/engine/engine.html")
     }
 
-    fun detach() { webView?.destroy(); webView = null; reply = null; loaded = false; hello = CompletableDeferred() }
+    fun detach() { failPending(); webView?.destroy(); webView = null; reply = null; loaded = false; hello = CompletableDeferred() }
+
+    /** Anything waiting on a page that is going away fails now instead of after a long timeout. */
+    private fun failPending() {
+        val error = JSONObject().put("type", "error").put("message", "The speech engine restarted. Please try again.")
+        pending.keys.toList().forEach { pending.remove(it)?.complete(error) }
+        if (!hello.isCompleted) hello.completeExceptionally(IllegalStateException("The speech engine restarted. Please try again."))
+    }
 
     /** Transcribes 16 kHz mono audio in 25-second windows. [progress] gets 0..1. */
     suspend fun transcribe(pcm: FloatArray, progress: (Float) -> Unit = {}): String = lock.withLock {

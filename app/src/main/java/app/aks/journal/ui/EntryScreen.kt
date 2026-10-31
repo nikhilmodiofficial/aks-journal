@@ -69,9 +69,15 @@ fun EntryScreen(model: AksModel, host: Host, nav: Nav, route: Route.Open) {
     val saved = entries.firstOrNull { it.id == draftId }
     val base = saved ?: route.draft ?: run { LaunchedEffect(Unit) { nav.back() }; return }
 
-    // Re-read the text when a transcription lands, otherwise keep what is being typed.
     var title by remember(draftId) { mutableStateOf(base.title) }
-    var body by remember(draftId, base.fromVoice, base.audioBytes) { mutableStateOf(base.body) }
+    var body by remember(draftId) { mutableStateOf(base.body) }
+    // When the stored text changes underneath us (a transcription landed), show it.
+    var synced by remember(draftId) { mutableStateOf(base.body) }
+    LaunchedEffect(saved?.body) {
+        val stored = saved?.body ?: return@LaunchedEffect
+        if (stored != synced && stored != body) body = stored
+        synced = stored
+    }
     var tags by remember(draftId) { mutableStateOf(base.tags.joinToString(", ")) }
     var mood by remember(draftId) { mutableIntStateOf(base.mood) }
     var menu by remember { mutableStateOf(false) }
@@ -133,7 +139,7 @@ fun EntryScreen(model: AksModel, host: Host, nav: Nav, route: Route.Open) {
             val e = current(); model.save(e)
             val name = DocumentExports.safeName(e.heading, "aks-entry")
             if (format == "audio") host.saveFile("$name.${if (base.audioMime == "audio/webm") "webm" else if (base.audioMime == "audio/wav") "wav" else "m4a"}", base.audioMime.ifBlank { "audio/mp4" }, model.audioWriter(base.id))
-            else host.saveFile("$name.$format", MIME.getValue(format), model.exportWriter(listOf(base.id), format))
+            else host.saveFile("$name.$format", MIME.getValue(format), model.exportWriter(listOf(e), format))
         },
     )
     when (confirm) {

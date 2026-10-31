@@ -30,6 +30,8 @@ object BackupCodec {
     const val ITERATIONS = 600_000
     private const val T_SETTINGS = 1; private const val T_ENTRY = 2; private const val T_AUDIO = 3; private const val T_END = 9
     private const val MAX_RECORD = 64 * 1024 * 1024
+    /** Recordings are split into parts so no single record is ever near [MAX_RECORD]. */
+    internal const val AUDIO_PART = 8 * 1024 * 1024
 
     class Writer(out: OutputStream, password: CharArray, iterations: Int = ITERATIONS) : AutoCloseable {
         private val data = DataOutputStream(out.buffered())
@@ -40,7 +42,17 @@ object BackupCodec {
 
         fun settings(json: JSONObject) = record(T_SETTINGS, json.toString().toByteArray())
         fun entry(json: JSONObject) = record(T_ENTRY, json.toString().toByteArray())
-        fun audio(id: String, bytes: ByteArray) = record(T_AUDIO, id.toByteArray().let { byteArrayOf(it.size.toByte()) + it + bytes })
+        /** One recording, as one or more parts: [id length][id][1 if last part][bytes]. */
+        fun audio(id: String, bytes: ByteArray) {
+            val head = id.toByteArray().also { require(it.size in 1..255) }
+            var at = 0
+            do {
+                val end = minOf(bytes.size, at + AUDIO_PART)
+                val last = end == bytes.size
+                record(T_AUDIO, byteArrayOf(head.size.toByte()) + head + byteArrayOf(if (last) 1 else 0) + bytes.copyOfRange(at, end))
+                at = end
+            } while (!last)
+        }
 
         private fun record(type: Int, clear: ByteArray) {
             val nonce = ByteArray(12).also(SecureRandom()::nextBytes)
@@ -49,7 +61,11 @@ object BackupCodec {
             data.writeByte(type); data.write(nonce); data.writeInt(ct.size); data.write(ct)
             index++
         }
-        override fun close() { record(T_END, ByteBuffer.allocate(8).putLong(index).array()); data.flush() }
+        private var finished = false
+        /** Seals the backup. Only a backup that reached this call can ever be restored. */
+        fun finish() { record(T_END, ByteBuffer.allocate(8).putLong(index).array()); data.flush(); finished = true }
+        /** Closing without [finish] (an error midway) leaves a file that restore rejects as incomplete. */
+        override fun close() { data.flush() }
     }
 
     interface Sink { fun settings(json: JSONObject); fun entry(json: JSONObject); fun audio(id: String, bytes: ByteArray) }
@@ -65,6 +81,7 @@ object BackupCodec {
         val salt = ByteArray(16).also(data::readFully)
         val key = derive(password, salt, iterations)
         var index = 0L
+        val part = java.io.ByteArrayOutputStream(); var partId: String? = null
         while (true) {
             val type = try { data.readUnsignedByte() } catch (_: EOFException) { error("This backup is incomplete.") }
             val nonce = ByteArray(12).also(data::readFully)
@@ -77,8 +94,13 @@ object BackupCodec {
             when (type) {
                 T_SETTINGS -> sink.settings(JSONObject(String(clear)))
                 T_ENTRY -> sink.entry(JSONObject(String(clear)))
-                T_AUDIO -> { val n = clear[0].toInt() and 0xff; sink.audio(String(clear, 1, n), clear.copyOfRange(1 + n, clear.size)) }
-                T_END -> { require(ByteBuffer.wrap(clear).long == index) { "This backup is incomplete." }; return }
+                T_AUDIO -> {
+                    val n = clear[0].toInt() and 0xff; val id = String(clear, 1, n); val last = clear[1 + n].toInt() == 1
+                    require(partId == null || partId == id) { "Backup record is damaged." }
+                    partId = id; part.write(clear, 2 + n, clear.size - 2 - n); clear.fill(0)
+                    if (last) { val bytes = part.toByteArray(); part.reset(); partId = null; sink.audio(id, bytes) }
+                }
+                T_END -> { require(partId == null && ByteBuffer.wrap(clear).long == index) { "This backup is incomplete." }; return }
                 else -> error("Unknown backup record.")
             }
             index++
@@ -123,7 +145,8 @@ object Legacy {
         for (i in 0 until old.length()) {
             val j = old.optJSONObject(i) ?: continue
             val id = j.optString("id")
-            val clip = if (j.optString("audio_file").isNotBlank()) runCatching { vault.audioBytes(id) }.getOrNull() else null
+            // If a recording can't be read, stop here and keep the old vault rather than lose it.
+            val clip = if (j.optString("audio_file").isNotBlank()) vault.audioBytes(id) else null
             val size = clip?.let { audio.save(id, it) } ?: 0L
             val tags = j.optJSONArray("tags")?.let { a -> (0 until a.length()).map(a::optString) }.orEmpty()
             db.save(Entry(

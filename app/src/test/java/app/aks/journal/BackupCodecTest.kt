@@ -19,6 +19,7 @@ class BackupCodecTest {
                 w.entry(BackupCodec.toJson(Entry(id = "entry-$i-0000", body = "note $i", audioBytes = 3)))
                 w.audio("entry-$i-0000", byteArrayOf(i.toByte(), 2, 3))
             }
+            w.finish()
         }
         return out.toByteArray()
     }
@@ -48,6 +49,25 @@ class BackupCodecTest {
     @Test fun tamperingIsRejected() {
         val bytes = make(3); bytes[bytes.size / 2] = (bytes[bytes.size / 2].toInt() xor 1).toByte()
         assertTrue(runCatching { read(bytes) }.isFailure)
+    }
+
+    @Test fun unfinishedBackupIsRejected() {
+        val out = ByteArrayOutputStream()
+        BackupCodec.Writer(out, pw.copyOf(), iterations = 100_000).use { w -> w.entry(BackupCodec.toJson(Entry(id = "entry-x-0000", body = "x"))) }
+        assertTrue(runCatching { read(out.toByteArray()) }.isFailure)
+    }
+
+    @Test fun largeRecordingIsSplitAndRejoined() {
+        val big = ByteArray(BackupCodec.AUDIO_PART * 2 + 123) { (it % 251).toByte() }
+        val out = ByteArrayOutputStream()
+        BackupCodec.Writer(out, pw.copyOf(), iterations = 100_000).use { w -> w.audio("entry-big-0000", big); w.finish() }
+        var got: ByteArray? = null
+        BackupCodec.read(ByteArrayInputStream(out.toByteArray()), pw.copyOf(), object : BackupCodec.Sink {
+            override fun settings(json: JSONObject) = Unit
+            override fun entry(json: JSONObject) = Unit
+            override fun audio(id: String, bytes: ByteArray) { got = bytes }
+        })
+        assertArrayEquals(big, got)
     }
 
     @Test fun headerIsRecognised() = assertTrue(BackupCodec.isV2(make(0)))

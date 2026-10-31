@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -69,14 +71,28 @@ class AksModel(app: Application) : AndroidViewModel(app) {
         get() = _engineInstalled.value
         private set(v) { _engineInstalled.value = v }
     var dictationAvailable = false; private set
+    /** A file picker's pending work, held here so it survives the activity being recreated. */
+    var pendingWrite: ((OutputStream) -> Unit)? = null
+    var pendingPick: ((Uri) -> Unit)? = null
+
+    /** Every database write goes through this lock, so saves never interleave. */
+    private val writeLock = Mutex()
+    /** Entries deleted in this session; a late autosave must never bring one back. */
+    private val deleted = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     init {
         player.onDone = { _playing.value = null }
         viewModelScope.launch(Dispatchers.IO) {
-            if (Legacy.hasLocalVault(ctx)) runCatching { Legacy.migrate(ctx, db, audio) }.onSuccess { if (it > 0) say("Moved $it entries from the earlier version of Aks.") }
-            engineInstalled = engine.installed
-            reload()
-            _ready.value = true
+            try {
+                if (Legacy.hasLocalVault(ctx)) runCatching { Legacy.migrate(ctx, db, audio) }
+                    .onSuccess { if (it > 0) say("Moved $it entries from the earlier version of Aks.") }
+                    .onFailure { say("Some entries from the earlier version could not be moved yet. They are safe; Aks will try again next time.") }
+                engineInstalled = engine.installed
+                recoverOrphans()
+                reload()
+            } catch (e: Exception) {
+                say("Aks could not open your journal on this phone (${e.javaClass.simpleName}). Restore from a backup in Settings if this keeps happening.")
+            } finally { _ready.value = true }
         }
         dictationAvailable = runCatching { dictation.available }.getOrDefault(false)
         tts = TextToSpeech(ctx) {}
@@ -89,6 +105,37 @@ class AksModel(app: Application) : AndroidViewModel(app) {
     private suspend fun reload() { _entries.value = withContext(Dispatchers.IO) { db.all() } }
     private fun io(block: suspend () -> Unit) = viewModelScope.launch(Dispatchers.IO) {
         try { block() } catch (e: Exception) { say(e.message ?: "Something went wrong.") }
+    }
+    private suspend fun <T> write(block: suspend () -> T): T = writeLock.withLock { block() }
+
+    /**
+     * A recording interrupted by a crash or a dead battery is still on disk as raw audio.
+     * Save each one as a voice note, then wipe every other clear-audio leftover from the cache.
+     */
+    private suspend fun recoverOrphans() {
+        val files = ctx.cacheDir.listFiles().orEmpty()
+        var saved = 0
+        files.filter { it.name.startsWith("rec-") && it.name.endsWith(".pcm") }.forEach { pcm ->
+            runCatching {
+                if (pcm.length() > SAMPLE_RATE) {
+                    val started = pcm.name.removePrefix("rec-").removeSuffix(".pcm").toLongOrNull() ?: pcm.lastModified()
+                    write { db.save(voiceEntry(Entry(createdAt = started), pcm)) }; saved++
+                }
+            }
+            pcm.delete()
+        }
+        files.filter { it.name.endsWith(".m4a") || it.name.startsWith("decode-") }.forEach { it.delete() }
+        if (saved > 0) say("Recovered $saved recording${if (saved > 1) "s" else ""} that was interrupted.")
+    }
+
+    /** Encodes a finished PCM recording and stores it, encrypted, on [e]. */
+    private fun voiceEntry(e: Entry, pcm: File): Entry {
+        val m4a = File(ctx.cacheDir, "${e.id}.m4a")
+        // If the AAC encoder fails on some phone, keep the raw audio as WAV rather than lose it.
+        val (bytes, mime) = try { AudioCodec.encodeM4a(pcm, m4a); m4a.readBytes() to "audio/mp4" }
+            catch (_: Exception) { AudioCodec.wav(pcm) to "audio/wav" } finally { m4a.delete() }
+        return try { e.copy(audioBytes = audio.save(e.id, bytes), audioMs = pcm.length() * 1000 / (SAMPLE_RATE * 2), audioMime = mime) }
+        finally { bytes.fill(0) }
     }
 
     fun entry(id: String) = _entries.value.firstOrNull { it.id == id }
@@ -103,21 +150,40 @@ class AksModel(app: Application) : AndroidViewModel(app) {
         return Search.rank(list, terms)
     }
 
-    fun save(e: Entry) = io {
-        if (e.isEmpty) { if (db.get(e.id) != null) db.delete(e.id) } else db.save(e.copy(updatedAt = System.currentTimeMillis()))
-        reload()
+    /** Saves typed changes. Stamped now, so if two saves race the later one always wins. */
+    fun save(e: Entry) {
+        val stamped = e.copy(updatedAt = System.currentTimeMillis())
+        io {
+            write {
+                if (stamped.id in deleted) return@write
+                val cur = db.get(stamped.id)
+                if (cur != null && cur.updatedAt > stamped.updatedAt) return@write
+                // Audio fields belong to the database, never to a screen's stale copy.
+                val merged = if (cur != null) stamped.copy(audioBytes = cur.audioBytes, audioMs = cur.audioMs, audioMime = cur.audioMime, fromVoice = cur.fromVoice || stamped.fromVoice) else stamped
+                if (merged.isEmpty) { if (cur != null) db.delete(merged.id) } else db.save(merged)
+            }
+            reload()
+        }
     }
 
-    fun delete(id: String) = io { player.stop(); db.delete(id); audio.delete(id); reload() }
+    fun delete(id: String) {
+        deleted += id
+        io { stopPlayback(); write { db.delete(id); audio.delete(id) }; reload() }
+    }
 
-    fun deleteEverything() = io { db.deleteAll(); audio.deleteAll(); reload(); say("Everything has been deleted from this phone.") }
+    private suspend fun stopPlayback() = withContext(Dispatchers.Main) { player.stop(); _playing.value = null }
+
+    fun deleteEverything() = io {
+        stopPlayback(); write { _entries.value.forEach { deleted += it.id }; db.deleteAll(); audio.deleteAll() }
+        reload(); say("Everything has been deleted from this phone.")
+    }
 
     // ---- Capture: voice note, or speak-to-text -------------------------------------------
 
     fun startVoiceNote() {
         if (_capture.value != null) return
         runCatching { recorder = Recorder(ctx.cacheDir).also { it.start() } }
-            .onSuccess { _capture.value = Capture(CaptureMode.Voice, engine = "Recording on this phone") }
+            .onSuccess { _capture.value = Capture(CaptureMode.Voice, engine = "Recording on this phone"); RecordingService.start(ctx) }
             .onFailure { say(it.message ?: "Could not start the microphone.") }
     }
 
@@ -129,6 +195,7 @@ class AksModel(app: Application) : AndroidViewModel(app) {
             dictation.onFinal = { t -> _capture.update { it?.copy(text = join(it.text, t), partial = "") } }
             dictation.onError = { msg -> say(msg); if (engineInstalled) switchToShrutiCapture() }
             dictation.start()
+            RecordingService.start(ctx)
         } else if (engineInstalled) {
             switchToShrutiCapture()
         } else say("Speak-to-text needs the offline speech pack on this phone. Install it in Settings, or save a voice note now and convert it later.")
@@ -140,6 +207,7 @@ class AksModel(app: Application) : AndroidViewModel(app) {
         runCatching { recorder = Recorder(ctx.cacheDir).also { r -> r.start { queue.trySend(it) } } }
             .onFailure { say(it.message ?: "Could not start the microphone."); _capture.value = null; return }
         _capture.update { (it ?: Capture(CaptureMode.SpeakToText)).copy(engine = "Offline speech pack") }
+        RecordingService.start(ctx)
         chunkJob = viewModelScope.launch(Dispatchers.IO) {
             for (chunk in queue) {
                 val text = runCatching { engine.transcribe(AudioCodec.pcmToFloats(chunk)) }.getOrElse { "" }
@@ -153,10 +221,12 @@ class AksModel(app: Application) : AndroidViewModel(app) {
     /** Stops capture and saves. A recording is never lost: if no words came out, it is kept as a voice note. */
     fun stopCapture(onSaved: (String) -> Unit) {
         val cap = _capture.value ?: return
+        if (cap.saving) return
         _capture.value = cap.copy(saving = true)
         dictation.stop()
-        val pcm = recorder?.stop(); recorder = null
+        val rec = recorder; recorder = null
         io { try {
+            val pcm = rec?.stop()
             if (cap.mode == CaptureMode.SpeakToText && pcm != null) {
                 // Let the last chunk finish transcribing before saving.
                 chunks.close(); chunkJob?.join(); chunkJob = null
@@ -164,26 +234,22 @@ class AksModel(app: Application) : AndroidViewModel(app) {
             val text = join(_capture.value?.text.orEmpty(), _capture.value?.partial.orEmpty()).trim()
             val keepAudio = cap.mode == CaptureMode.Voice || (text.isBlank() && pcm != null)
             var e = Entry(createdAt = cap.startedAt, body = text, fromVoice = text.isNotBlank())
-            if (keepAudio && pcm != null && pcm.length() > SAMPLE_RATE) {
-                val m4a = File(ctx.cacheDir, "${e.id}.m4a")
-                // If the AAC encoder fails on some phone, keep the raw audio as WAV rather than lose it.
-                val (bytes, mime) = try { AudioCodec.encodeM4a(pcm, m4a); m4a.readBytes() to "audio/mp4" }
-                    catch (_: Exception) { AudioCodec.wav(pcm) to "audio/wav" } finally { m4a.delete() }
-                e = e.copy(audioBytes = audio.save(e.id, bytes), audioMs = pcm.length() * 1000 / (SAMPLE_RATE * 2), audioMime = mime)
-                bytes.fill(0)
-            }
+            if (keepAudio && pcm != null && pcm.length() > SAMPLE_RATE) e = voiceEntry(e, pcm)
+            else if (cap.mode == CaptureMode.Voice) say("That was too short to keep. Hold on a little longer next time.")
             pcm?.delete()
             if (cap.mode == CaptureMode.SpeakToText && keepAudio && e.hasAudio) say("No words were recognised, so your recording was kept as a voice note.")
-            if (!e.isEmpty) db.save(e)
+            if (!e.isEmpty) write { db.save(e) }
             reload()
             // Navigate first, then end the capture, so the capture screen never pops itself.
             withContext(Dispatchers.Main) { if (!e.isEmpty) onSaved(e.id); _capture.value = null }
-        } finally { _capture.value = null } }
+        } finally { _capture.value = null; RecordingService.stop(ctx) } }
     }
 
     fun discardCapture() {
         dictation.stop()
-        recorder?.stop()?.delete(); recorder = null
+        val rec = recorder; recorder = null
+        viewModelScope.launch(Dispatchers.IO) { rec?.stop()?.delete() }
+        RecordingService.stop(ctx)
         chunks.close(); chunkJob?.cancel(); chunkJob = null
         _capture.value = null
     }
@@ -199,14 +265,15 @@ class AksModel(app: Application) : AndroidViewModel(app) {
     fun convertAllVoiceNotes() = io {
         val targets = _entries.value.filter { it.hasAudio && it.body.isBlank() }
         if (targets.isEmpty()) { say("Every voice note already has text."); return@io }
-        var freed = 0L
-        for (e in targets) runCatching { transcribeNow(e.id, removeAudio = true) }.onSuccess { if (it) freed += e.audioBytes }
-        say("Converted ${targets.size} voice notes and freed ${formatBytes(freed)}.")
+        var freed = 0L; var done = 0
+        for (e in targets) runCatching { transcribeNow(e.id, removeAudio = true) }.onSuccess { if (it) { done++; freed += e.audioBytes } }
+        val left = targets.size - done
+        say("Converted $done of ${targets.size} voice notes and freed ${formatBytes(freed)}." + if (left > 0) " $left kept their audio because no words were found or they could not be read." else "")
     }
 
     private suspend fun transcribeNow(id: String, removeAudio: Boolean): Boolean {
         check(engineInstalled) { "Converting needs the offline speech pack. Install it in Settings (29.5 MB, once)." }
-        val e = db.get(id) ?: return false
+        if (db.get(id) == null) return false
         val clip = audio.read(id) ?: error("This recording could not be read.")
         val tmp = File(ctx.cacheDir, "decode-$id")
         _converting.update { it + (id to 0f) }
@@ -215,17 +282,22 @@ class AksModel(app: Application) : AndroidViewModel(app) {
             val pcm = AudioCodec.decodeToPcm(tmp); tmp.delete()
             val text = engine.transcribe(pcm) { p -> _converting.update { it + (id to p) } }.trim()
             if (text.isBlank()) { say("No words were found in that recording, so the audio was kept."); return false }
-            var updated = e.copy(body = join(e.body, text), fromVoice = true, updatedAt = System.currentTimeMillis())
-            if (removeAudio) { audio.delete(id); updated = updated.copy(audioBytes = 0, audioMs = 0, audioMime = "") }
-            db.save(updated); reload()
-            return true
+            // Re-read now: the text may have been edited during the minutes this took.
+            val ok = write {
+                val now = db.get(id) ?: return@write false
+                var updated = now.copy(body = join(now.body, text), fromVoice = true, updatedAt = System.currentTimeMillis())
+                if (removeAudio) { if (_playing.value == id) stopPlayback(); audio.delete(id); updated = updated.copy(audioBytes = 0, audioMs = 0, audioMime = "") }
+                db.save(updated); true
+            }
+            reload()
+            return ok
         } finally { tmp.delete(); _converting.update { it - id } }
     }
 
     fun removeAudio(id: String) = io {
-        val e = db.get(id) ?: return@io
-        player.stop(); audio.delete(id)
-        db.save(e.copy(audioBytes = 0, audioMs = 0, audioMime = "")); reload()
+        if (_playing.value == id) stopPlayback()
+        write { val e = db.get(id) ?: return@write; audio.delete(id); db.save(e.copy(audioBytes = 0, audioMs = 0, audioMime = "", updatedAt = System.currentTimeMillis())) }
+        reload()
     }
 
     fun storage(): Storage {
@@ -236,7 +308,7 @@ class AksModel(app: Application) : AndroidViewModel(app) {
     // ---- Playback and reading aloud ------------------------------------------------------
 
     fun togglePlay(id: String) = io {
-        if (_playing.value == id) { player.stop(); _playing.value = null; return@io }
+        if (_playing.value == id) { stopPlayback(); return@io }
         val bytes = audio.read(id) ?: error("This recording could not be read.")
         withContext(Dispatchers.Main) { player.play(bytes); _playing.value = id }
     }
@@ -257,6 +329,7 @@ class AksModel(app: Application) : AndroidViewModel(app) {
     // ---- Speech pack ---------------------------------------------------------------------
 
     fun installEngine() = io {
+        if (_engineProgress.value != null) return@io
         _engineProgress.value = 0f
         try { engine.download { _engineProgress.value = it }; engineInstalled = engine.installed; say("Offline speech pack installed.") }
         finally { _engineProgress.value = null }
@@ -266,8 +339,9 @@ class AksModel(app: Application) : AndroidViewModel(app) {
 
     // ---- Export, backup, restore ---------------------------------------------------------
 
-    fun exportWriter(ids: List<String>?, format: String): (OutputStream) -> Unit {
-        val list = ids?.let { set -> _entries.value.filter { it.id in set } } ?: _entries.value.sortedBy { it.createdAt }
+    /** [only] exports those exact entries (as on screen right now); null exports the whole journal. */
+    fun exportWriter(only: List<Entry>?, format: String): (OutputStream) -> Unit {
+        val list = only ?: _entries.value.sortedBy { it.createdAt }
         val json = JSONArray().apply { list.forEach { e -> put(BackupCodec.toJson(e).put("audio_file", if (e.hasAudio) "yes" else "")) } }
         return { out ->
             when (format) {
@@ -286,38 +360,50 @@ class AksModel(app: Application) : AndroidViewModel(app) {
                 w.settings(JSONObject().put("reminder", ReminderScheduler.reminderJson(ctx)))
                 for (e in db.all()) {
                     w.entry(BackupCodec.toJson(e))
-                    if (e.hasAudio) audio.read(e.id)?.let { w.audio(e.id, it); it.fill(0) }
+                    if (e.hasAudio) {
+                        val clip = audio.read(e.id) ?: error("The recording for \"${e.heading.take(40)}\" could not be read, so the backup was stopped. Nothing was left half-written.")
+                        w.audio(e.id, clip); clip.fill(0)
+                    }
                 }
+                w.finish()
             }
         } finally { password.fill('\u0000') }
     }
 
     fun restore(uri: Uri, password: CharArray) = io {
         try {
-            val head = ctx.contentResolver.openInputStream(uri)?.use { it.readNBytes(8) } ?: error("Could not open that file.")
+            val head = ctx.contentResolver.openInputStream(uri)?.use { input ->
+                ByteArray(8).let { b -> var n = 0; while (n < b.size) { val r = input.read(b, n, b.size - n); if (r < 0) break; n += r }; b.copyOf(n) }
+            } ?: error("Could not open that file.")
             val count = ctx.contentResolver.openInputStream(uri)!!.use { input ->
                 if (BackupCodec.isV2(head)) restoreV2(input, password) else Legacy.restoreOldBackup(ctx, input, password, db, audio)
             }
             reload(); say("Restored $count entries.")
+            deleted.clear()
         } finally { password.fill('\u0000') }
     }
 
     private fun restoreV2(input: java.io.InputStream, password: CharArray): Int {
-        val staged = mutableListOf<Entry>(); val withAudio = mutableSetOf<String>()
-        // Audio is written straight to the encrypted store; entries are committed only after
-        // the end record proves the whole file is authentic and complete.
-        BackupCodec.read(input, password, object : BackupCodec.Sink {
-            override fun settings(json: JSONObject) { runCatching { ReminderScheduler.restore(ctx, json) } }
-            override fun entry(json: JSONObject) { staged += BackupCodec.fromJson(json) }
-            override fun audio(id: String, bytes: ByteArray) { audio.save(id, bytes); withAudio += id; bytes.fill(0) }
-        })
+        val staged = mutableListOf<Entry>(); val withAudio = mutableSetOf<String>(); var settings: JSONObject? = null
+        // Audio goes to staging names first. Nothing on the phone changes until the end record
+        // proves the whole file is authentic and complete.
+        try {
+            BackupCodec.read(input, password, object : BackupCodec.Sink {
+                override fun settings(json: JSONObject) { settings = json }
+                override fun entry(json: JSONObject) { staged += BackupCodec.fromJson(json) }
+                override fun audio(id: String, bytes: ByteArray) { audio.save(STAGE + id, bytes); withAudio += id; bytes.fill(0) }
+            })
+        } catch (e: Exception) { withAudio.forEach { audio.delete(STAGE + it) }; throw e }
+        settings?.let { runCatching { ReminderScheduler.restore(ctx, it) } }
+        withAudio.forEach { audio.rename(STAGE + it, it) }
         staged.forEach { e -> db.save(if (e.hasAudio && e.id !in withAudio) e.copy(audioBytes = 0, audioMs = 0, audioMime = "") else e) }
         return staged.size
     }
 
-    override fun onCleared() { player.stop(); tts?.shutdown(); dictation.stop(); recorder?.stop() }
+    override fun onCleared() { player.stop(); tts?.shutdown(); dictation.stop(); recorder?.stop(); RecordingService.stop(ctx) }
 
     companion object {
+        private const val STAGE = "stage-"
         private val HINGLISH = setOf("hai", "nahi", "kya", "main", "mai", "mera", "meri", "tha", "thi", "aur", "ki", "ka", "ke", "mein", "ko",
             "se", "hum", "kar", "raha", "rahi", "bhi", "toh", "to", "ye", "yeh", "vo", "voh", "aaj", "kal", "bahut", "accha", "acha", "lekin", "par").map(Search::fold).toSet()
 

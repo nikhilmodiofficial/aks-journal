@@ -23,7 +23,7 @@ object KeyBox {
     private const val ALIAS = "aks-master-v2"
     private const val IV = 12
 
-    private fun key(): SecretKey {
+    @Synchronized private fun key(): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (store.getKey(ALIAS, null) as? SecretKey)?.let { return it }
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
@@ -50,7 +50,7 @@ object KeyBox {
     }
 
     /** Random 32-byte database passphrase, stored only in wrapped form. */
-    fun databasePassphrase(context: Context): ByteArray {
+    @Synchronized fun databasePassphrase(context: Context): ByteArray {
         val file = AtomicFile(File(context.noBackupFilesDir, "db.key"))
         if (file.baseFile.exists()) return decrypt(file.readFully())
         val fresh = ByteArray(32).also(SecureRandom()::nextBytes)

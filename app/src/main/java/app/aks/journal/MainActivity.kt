@@ -62,8 +62,11 @@ class MainActivity : FragmentActivity(), Host {
     private val locked = mutableStateOf(false)
     private var stoppedAt = 0L
     private var expectingReturn = false
-    private var pendingWrite: ((OutputStream) -> Unit)? = null
-    private var pendingPick: ((Uri) -> Unit)? = null
+    // Kept in the ViewModel so a rotation while a file picker is open doesn't lose the export.
+    private var pendingWrite: ((OutputStream) -> Unit)?
+        get() = model.pendingWrite; set(v) { model.pendingWrite = v }
+    private var pendingPick: ((Uri) -> Unit)?
+        get() = model.pendingPick; set(v) { model.pendingPick = v }
     private var pendingMic: (() -> Unit)? = null
     private var engineView: WebView? = null
 
@@ -95,7 +98,10 @@ class MainActivity : FragmentActivity(), Host {
         enableEdgeToEdge()
         setScreenProtection(model.prefs.getBoolean(PREF_SECURE, true))
         WebView.setWebContentsDebuggingEnabled(false)
-        locked.value = model.prefs.getBoolean(PREF_LOCK, false)
+        // A rotation or theme change keeps the current lock state; only a fresh start locks.
+        locked.value = savedInstanceState?.getBoolean("locked") ?: model.prefs.getBoolean(PREF_LOCK, false)
+        stoppedAt = savedInstanceState?.getLong("stoppedAt") ?: 0L
+        expectingReturn = savedInstanceState?.getBoolean("expectingReturn") ?: false
         val root = FrameLayout(this)
         // The speech engine page needs a live window to run; it is 1 px and invisible.
         engineView = WebView(this).also { root.addView(it, FrameLayout.LayoutParams(1, 1)); it.alpha = 0f; model.engine.attach(it) }
@@ -118,10 +124,17 @@ class MainActivity : FragmentActivity(), Host {
         if (savedInstanceState == null) handle(intent)
     }
 
+    override fun onSaveInstanceState(out: Bundle) {
+        super.onSaveInstanceState(out)
+        out.putBoolean("locked", locked.value); out.putLong("stoppedAt", stoppedAt); out.putBoolean("expectingReturn", expectingReturn)
+    }
+
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); handle(intent) }
 
     private fun handle(intent: Intent?) {
-        when (intent?.action) {
+        // Reopening from Recents replays the original intent; it must never start a recording again.
+        if (intent == null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        when (intent.action) {
             // Only Aks's own tile knows the token, so no other app can make Aks start recording.
             ACTION_RECORD -> if (intent.getStringExtra(EXTRA_TOKEN) == tileToken(this))
                 afterUnlock { withMicrophone { model.startVoiceNote(); if (model.capture.value != null) nav.go(Route.Capture) } }
@@ -137,14 +150,16 @@ class MainActivity : FragmentActivity(), Host {
         super.onStart()
         val p = model.prefs
         val away = (SystemClock.elapsedRealtime() - stoppedAt) / 1000
-        if (p.getBoolean(PREF_LOCK, false) && stoppedAt > 0 && !expectingReturn && away >= p.getInt(PREF_LOCK_AFTER, 30)) locked.value = true
+        // Coming back from a file picker Aks opened doesn't relock, unless you were gone over 10 minutes.
+        val excused = expectingReturn && away < 600
+        if (p.getBoolean(PREF_LOCK, false) && stoppedAt > 0 && !excused && away >= p.getInt(PREF_LOCK_AFTER, 30)) locked.value = true
         expectingReturn = false
         if (locked.value) authenticate()
     }
 
     override fun onStop() { super.onStop(); stoppedAt = SystemClock.elapsedRealtime() }
 
-    override fun onDestroy() { if (isFinishing) model.engine.detach() else engineView?.destroy(); super.onDestroy() }
+    override fun onDestroy() { model.engine.detach(); engineView = null; super.onDestroy() }
 
     private var authenticating = false
     private fun authenticate() {
