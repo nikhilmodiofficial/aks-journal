@@ -4,6 +4,7 @@ import android.app.Application
 import android.net.Uri
 import android.os.StatFs
 import android.speech.tts.TextToSpeech
+import app.aks.journal.ui.Nav
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
@@ -101,7 +102,7 @@ class AksModel(app: Application) : AndroidViewModel(app) {
     private fun say(text: String) { messages.trySend(text) }
     fun notify(text: String) = say(text)
     /** Navigation lives here so a rotation never drops you out of a recording. */
-    val nav = app.aks.journal.ui.Nav()
+    val nav = Nav()
     private suspend fun reload() { _entries.value = withContext(Dispatchers.IO) { db.all() } }
     private fun io(block: suspend () -> Unit) = viewModelScope.launch(Dispatchers.IO) {
         try { block() } catch (e: Exception) { say(e.message ?: "Something went wrong.") }
@@ -164,6 +165,12 @@ class AksModel(app: Application) : AndroidViewModel(app) {
             }
             reload()
         }
+    }
+
+    /** Used only by the debug build's demo data (for screenshots); unused code is stripped from release. */
+    internal fun insertDemo(entries: List<Pair<Entry, ByteArray?>>) = io {
+        write { entries.forEach { (e, clip) -> db.save(if (clip != null) e.copy(audioBytes = audio.save(e.id, clip)) else e) } }
+        reload()
     }
 
     fun delete(id: String) {

@@ -66,7 +66,7 @@ class JournalDb(context: Context) {
         val docId = if (rowId == null) db.insert("entries", CONFLICT_ABORT, values)
         else { db.update("entries", CONFLICT_ABORT, values, "rowid = ?", arrayOf(rowId)); rowId }
         db.execSQL("DELETE FROM entries_fts WHERE docid = ?", arrayOf(docId))
-        db.execSQL("INSERT INTO entries_fts(docid, norm) VALUES (?, ?)", arrayOf(docId, Search.normalize("${e.title} ${e.body} ${e.tags.joinToString(" ")}")))
+        db.execSQL("INSERT INTO entries_fts(docid, norm) VALUES (?, ?)", arrayOf<Any>(docId, Search.normalize("${e.title} ${e.body} ${e.tags.joinToString(" ")}")))
     }
 
     fun delete(id: String) = tx {

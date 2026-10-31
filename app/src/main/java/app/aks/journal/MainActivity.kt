@@ -134,6 +134,7 @@ class MainActivity : FragmentActivity(), Host {
     private fun handle(intent: Intent?) {
         // Reopening from Recents replays the original intent; it must never start a recording again.
         if (intent == null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        if (BuildConfig.DEBUG && DemoHooks.handle(this, model, intent)) return
         when (intent.action) {
             // Only Aks's own tile knows the token, so no other app can make Aks start recording.
             ACTION_RECORD -> if (intent.getStringExtra(EXTRA_TOKEN) == tileToken(this))
