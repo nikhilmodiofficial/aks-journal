@@ -77,7 +77,11 @@ jobs:
           python3 - <<'PY'
           import re
           lines = open("build.log", errors="replace").read().splitlines()
-          keep = [l for l in lines if not l.startswith("> Task") and re.match(r"^(e: |> )|.*(error:|FAILED|What went wrong|Could not)", l)]
+          keep, block = [], False
+          for l in lines:
+              if "What went wrong" in l: block = True
+              if l.startswith("* Try"): block = False
+              if block or (not l.startswith("> Task") and re.match(r"^\s*(e: |> )|.*(error:|FAILED|Could not)", l)): keep.append(l)
           text = "\n".join(dict.fromkeys(keep))[:60000] or "\n".join(lines[-80:])
           print("::error title=Build errors::" + text.replace("%", "%25").replace("\r", "").replace("\n", "%0A"))
           PY
