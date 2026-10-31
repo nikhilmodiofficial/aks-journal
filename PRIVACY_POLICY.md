@@ -1,39 +1,37 @@
-# Aks Privacy Policy
+# Aks privacy policy
 
-**Last updated: 30 October 2026**
+Last updated: 31 October 2026
 
-Aks is a personal, offline-first journal for Android. It has no account, cloud sync, social profile, advertising, analytics, subscription or journal upload service.
+Aks is a personal journal for Android that works offline. It has no account, cloud sync, analytics, advertising, crash reporting, subscription or upload service.
 
-## Information stored on your device
+## What is stored, and where
 
-When you write or record a journal entry, Aks stores its text, title, date, tags and optional original audio in the app's private internal storage. Journal data and recordings are encrypted before they are written. The local encryption key is held by Android Keystore. Aks does not request contacts, location, photos, camera or phone-call permissions.
+Entries (title, text, date, mood, tags) are kept in an encrypted SQLCipher database. Voice recordings are kept as AES-256-GCM encrypted files. Both live in Aks's private app storage. The keys are protected by Android Keystore and never leave the phone. Android cloud backup and device-to-device transfer are switched off for Aks.
 
 ## Microphone and speech
 
-The microphone is used only when you choose Record or Speak to write. Phone dictation uses Android's on-device speech recogniser, when available. Aks explicitly asks Android for the on-device recogniser and does not silently fall back to cloud recognition. The optional Shruti Hindi/English/Hinglish model runs locally after installation.
+The microphone is used only while the recording screen is open. Speak-to-text uses the phone's on-device recogniser when the phone has one; Aks never falls back to an online recogniser. Converting voice notes to text uses the optional offline speech pack (Shruti), which runs inside Aks.
 
-When you choose to install Shruti, Aks downloads the model file over HTTPS from Hugging Face and verifies its SHA-256 hash. The hosting service may receive the IP address and ordinary network metadata involved in the download. Aks does not send journal entries, audio or transcripts to Hugging Face. The model is not downloaded until you request it.
+## The one network request
 
-Text-to-speech uses only installed voices that report no network connection requirement. If no suitable offline voice exists, Aks explains that rather than silently selecting an online voice.
+Only if you tap Install for the offline speech pack, Aks downloads one 29.5 MB file over HTTPS from Hugging Face and verifies its size and SHA-256 fingerprint. Hugging Face may see your IP address as with any download. No journal content is ever sent.
 
-## Backups and exports
+## Reading aloud
 
-PDF, DOCX and TXT exports are readable documents. Android asks you to select the location. Once saved, those files are outside Aks's encrypted private storage and are controlled by the destination you chose.
+Aks uses only text-to-speech voices installed on your phone that need no internet.
 
-The complete `.aksjournal` backup includes journal data, settings and original audio. It is encrypted with a password you choose. Aks does not store that password and cannot recover it. Keep the password and backup file safe.
+## Exports and backups
 
-## Retention and deletion
+Exports (PDF, Word, text, audio) are ordinary files written where you choose and are not encrypted. Backups are encrypted with a password you choose (AES-256-GCM, key derived with PBKDF2-HMAC-SHA256, 600,000 rounds). Aks does not store the password and cannot recover it.
 
-Your entries remain on the device until you delete them or uninstall the app. You can delete one entry, remove an attached recording or delete all journal data in Settings. Aks disables Android automatic app backup. Deletion cannot erase copies that you exported or backed up elsewhere, and flash-storage forensic erasure cannot be guaranteed.
+## Deleting
 
-## Third-party components
-
-Aks uses Android system speech recognition, text-to-speech, biometrics and document-picker services. These are supplied by the installed device provider. Aks requests offline speech/voice capabilities where supported. Aks also includes AndroidX platform libraries and the optional open-source Shruti WebAssembly engine/model. There are no analytics, advertising, crash-reporting, attribution, payment, cloud-AI or user-tracking SDKs.
+You can delete one entry, one recording, or everything from Settings. Deleted data cannot be recovered without a backup.
 
 ## Children
 
-Aks does not operate an account or collect children's information on a server. It is a personal-use journaling tool, not a child-directed service. A parent or guardian should supervise device use where appropriate.
+Aks does not collect data from anyone, including children. Nothing is transmitted to the developer.
 
-## Changes and contact
+## Not applicable
 
-This policy describes the personal sideload build. It may change if the app's architecture changes. There is no online account or support inbox in this build; do not send journal data to anyone for troubleshooting.
+Aks has no cookies, website, payments, refunds, marketing emails or user accounts, so policies for those do not apply.

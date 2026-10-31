@@ -1,6 +1,10 @@
-# Keep the deliberately narrow JavaScript bridge methods exposed to the bundled UI.
--keepclassmembers class app.aks.journal.MainActivity$NativeBridge {
-    @android.webkit.JavascriptInterface <methods>;
+# SQLCipher calls back into its Java classes from native code.
+-keep class net.zetetic.database.** { *; }
+-keep interface net.zetetic.database.** { *; }
+
+# Strip verbose logging from release builds; Aks never logs journal content.
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
 }
-# Preserve the WebView bridge entry class and its annotations through R8.
--keep class app.aks.journal.MainActivity$NativeBridge { *; }

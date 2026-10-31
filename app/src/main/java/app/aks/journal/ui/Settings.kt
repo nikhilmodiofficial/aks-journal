@@ -1,0 +1,338 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
+package app.aks.journal.ui
+
+import android.app.TimePickerDialog
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import app.aks.journal.AksModel
+import app.aks.journal.ReminderScheduler
+import java.text.DateFormat
+import java.text.DateFormatSymbols
+import java.util.Calendar
+import java.util.Date
+
+const val PREF_LOCK = "app_lock_enabled"
+const val PREF_LOCK_AFTER = "lock_after_seconds"
+const val PREF_SECURE = "screen_protection_enabled"
+
+@Composable
+fun SubHeader(title: String, nav: Nav) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = { nav.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
+        Text(title, style = MaterialTheme.typography.titleLarge)
+    }
+}
+
+@Composable
+private fun Group(title: String, content: @Composable () -> Unit) {
+    Spacer(Modifier.height(28.dp))
+    Text(title, style = MaterialTheme.typography.titleMedium)
+    Spacer(Modifier.height(4.dp))
+    content()
+    Spacer(Modifier.height(8.dp))
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+}
+
+@Composable
+private fun Line(title: String, detail: String? = null, trailing: @Composable (() -> Unit)? = null) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium)
+            if (detail != null) Text(detail, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        trailing?.invoke()
+    }
+}
+
+@Composable
+private fun Toggle(checked: Boolean, onChange: (Boolean) -> Unit) = Switch(checked = checked, onCheckedChange = onChange,
+    colors = SwitchDefaults.colors(checkedTrackColor = MaterialTheme.colorScheme.tertiary, checkedThumbColor = MaterialTheme.colorScheme.onTertiary))
+
+@Composable
+fun SettingsScreen(model: AksModel, host: Host, nav: Nav) {
+    val p = model.prefs
+    val engineReady by model.engineInstalledFlow.collectAsState()
+    val download by model.engineProgress.collectAsState()
+    val entries by model.entries.collectAsState()
+    val storage = remember(entries) { model.storage() }
+    var lock by remember { mutableStateOf(p.getBoolean(PREF_LOCK, false)) }
+    var lockAfter by remember { mutableStateOf(p.getInt(PREF_LOCK_AFTER, 30)) }
+    var secure by remember { mutableStateOf(p.getBoolean(PREF_SECURE, true)) }
+    var password by remember { mutableStateOf<String?>(null) } // "backup" | "restore:<uri>"
+    var restoreUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var deleteAll by remember { mutableStateOf(false) }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+        SubHeader("Settings", nav)
+        Column(Modifier.padding(horizontal = 8.dp)) {
+            Group("Speech") {
+                Line("Phone's offline recogniser", if (model.dictationAvailable) "Available. Used for speak-to-text." else "Not offered by this phone. Aks uses the speech pack instead.")
+                Line("Offline speech pack", when {
+                    download != null -> "Downloading… ${(download!! * 100).toInt()}%"
+                    engineReady -> "Installed (Shruti, 29.5 MB). Converts voice notes to text; Hindi, English and Hinglish."
+                    else -> "Needed to convert voice notes to text. 29.5 MB, downloaded once, then fully offline."
+                }) {
+                    if (download == null) TextButton(onClick = { if (engineReady) model.removeEngine() else model.installEngine() }) { Text(if (engineReady) "Remove" else "Install") }
+                }
+                download?.let { LinearProgressIndicator(progress = { it }, modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.tertiary) }
+            }
+            Group("Storage") {
+                Line("Voice notes use ${AksModel.formatBytes(storage.audioBytes)}", "${AksModel.formatBytes(storage.freeBytes)} free on this phone") {
+                    TextButton(onClick = { nav.go(Route.Storage) }) { Text("Manage") }
+                }
+            }
+            Group("Export and backup") {
+                Text("Export every entry as a document. Android asks where to save it.", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 8.dp)) {
+                    listOf("pdf" to "PDF", "docx" to "Word", "txt" to "Text").forEach { (f, label) ->
+                        OutlinedButton(onClick = { host.saveFile("Aks-Journal-${stamp()}.$f", MIME.getValue(f), model.exportWriter(null, f)) }) { Text(label) }
+                    }
+                }
+                Line("Encrypted backup", "Everything, including recordings, locked with a password you choose. Use it to move to a new phone.") {
+                    TextButton(onClick = { password = "backup" }) { Text("Create") }
+                }
+                Line("Restore a backup", "Works with backups from this and the earlier version of Aks.") {
+                    TextButton(onClick = { host.pickBackup { restoreUri = it; password = "restore" } }) { Text("Restore") }
+                }
+            }
+            ReminderGroup(model, host)
+            Group("Privacy") {
+                Line("App lock", "Ask for fingerprint or screen lock when Aks opens.") {
+                    Toggle(lock) { want -> host.setAppLock(want) { ok -> lock = ok && want; p.edit().putBoolean(PREF_LOCK, lock).apply() } }
+                }
+                if (lock) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(0 to "Lock at once", 30 to "After 30 s", 300 to "After 5 min").forEach { (s, label) ->
+                        FilterChip(selected = lockAfter == s, onClick = { lockAfter = s; p.edit().putInt(PREF_LOCK_AFTER, s).apply() }, label = { Text(label) })
+                    }
+                }
+                Line("Hide from screenshots and recent apps", "On by default.") {
+                    Toggle(secure) { secure = it; p.edit().putBoolean(PREF_SECURE, it).apply(); host.setScreenProtection(it) }
+                }
+                Line("Privacy and terms", "What Aks stores, and what it never does.") { TextButton(onClick = { nav.go(Route.Privacy) }) { Text("Read") } }
+            }
+            Group("Delete") {
+                Line("Delete everything", "All entries and recordings on this phone. This can't be undone.") {
+                    TextButton(onClick = { deleteAll = true }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                }
+            }
+            Text("Aks 1.0 · Nothing leaves this phone unless you export it.", style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 24.dp))
+        }
+    }
+
+    when (password) {
+        "backup" -> PasswordDialog(create = true, onDismiss = { password = null }) { pw ->
+            password = null; host.saveFile("Aks-Backup-${stamp()}.aksbackup", "application/octet-stream", model.backupWriter(pw))
+        }
+        "restore" -> PasswordDialog(create = false, onDismiss = { password = null; restoreUri = null }) { pw ->
+            password = null; restoreUri?.let { model.restore(it, pw) }; restoreUri = null
+        }
+    }
+    if (deleteAll) DeleteAllDialog(onDismiss = { deleteAll = false }) { deleteAll = false; model.deleteEverything() }
+}
+
+private fun stamp() = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(Date())
+
+@Composable
+private fun ReminderGroup(model: AksModel, host: Host) {
+    val ctx = LocalContext.current
+    val r = remember { ReminderScheduler.reminderJson(ctx) }
+    var on by remember { mutableStateOf(r.optBoolean("enabled")) }
+    var freq by remember { mutableStateOf(r.optString("frequency", "weekly")) }
+    var weekday by remember { mutableStateOf(r.optInt("weekday", Calendar.SUNDAY)) }
+    var hour by remember { mutableStateOf(r.optInt("hour", 20)) }
+    var minute by remember { mutableStateOf(r.optInt("minute", 0)) }
+    var next by remember { mutableStateOf(r.optLong("nextAt")) }
+    fun apply() {
+        runCatching { ReminderScheduler.save(ctx, on, freq, weekday, hour, minute) }
+        next = ReminderScheduler.reminderJson(ctx).optLong("nextAt")
+        if (on) host.askNotifications()
+    }
+    Group("Export reminder") {
+        Line("Remind me to save a copy", if (on && next > 0) "Next: ${DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(next))}" else "Off. Nothing is ever exported without your tap.") {
+            Toggle(on) { on = it; apply() }
+        }
+        if (on) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("daily" to "Daily", "weekly" to "Weekly", "biweekly" to "Every 2 weeks").forEach { (f, label) ->
+                    FilterChip(selected = freq == f, onClick = { freq = f; apply() }, label = { Text(label) })
+                }
+            }
+            if (freq != "daily") FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                val names = DateFormatSymbols().shortWeekdays
+                (Calendar.SUNDAY..Calendar.SATURDAY).forEach { d -> FilterChip(selected = weekday == d, onClick = { weekday = d; apply() }, label = { Text(names[d]) }) }
+            }
+            Line("Time", "%02d:%02d".format(hour, minute)) {
+                TextButton(onClick = { TimePickerDialog(ctx, { _, h, m -> hour = h; minute = m; apply() }, hour, minute, true).show() }) { Text("Change") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PasswordDialog(create: Boolean, onDismiss: () -> Unit, onOk: (CharArray) -> Unit) {
+    var a by remember { mutableStateOf("") }
+    var b by remember { mutableStateOf("") }
+    val error = when {
+        a.isNotEmpty() && a.length < 8 -> "Use at least 8 characters."
+        create && b.isNotEmpty() && a != b -> "Passwords don't match."
+        else -> null
+    }
+    val ok = a.length in 8..128 && (!create || a == b)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (create) "Protect your backup" else "Unlock backup") },
+        text = {
+            Column {
+                Text(if (create) "Aks can't recover this password. Without it, the backup can't be opened by anyone, including you."
+                    else "Enter the password used when the backup was made.", style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.height(12.dp))
+                val opts = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false)
+                OutlinedTextField(a, { a = it }, label = { Text("Password") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), keyboardOptions = opts)
+                if (create) OutlinedTextField(b, { b = it }, label = { Text("Repeat password") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), keyboardOptions = opts)
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 6.dp)) }
+            }
+        },
+        confirmButton = { TextButton(enabled = ok, onClick = { val pw = a.toCharArray(); a = ""; b = ""; onOk(pw) }) { Text(if (create) "Create backup" else "Restore") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun DeleteAllDialog(onDismiss: () -> Unit, onYes: () -> Unit) {
+    var typed by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Delete everything?") },
+        text = {
+            Column {
+                Text("Every entry and recording on this phone will be erased. Make a backup first if you might want them. Type DELETE to confirm.")
+                OutlinedTextField(typed, { typed = it }, singleLine = true, modifier = Modifier.padding(top = 12.dp))
+            }
+        },
+        confirmButton = { TextButton(enabled = typed.trim() == "DELETE", onClick = onYes) { Text("Delete everything", color = MaterialTheme.colorScheme.error) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/** Free space by turning voice notes into text. Recordings are only removed after their text is saved. */
+@Composable
+fun StorageScreen(model: AksModel, nav: Nav) {
+    val entries by model.entries.collectAsState()
+    val converting by model.converting.collectAsState()
+    val engineReady by model.engineInstalledFlow.collectAsState()
+    val storage = remember(entries) { model.storage() }
+    val voiceOnly = entries.filter { it.hasAudio && it.body.isBlank() }.sortedByDescending { it.audioBytes }
+    val both = entries.filter { it.hasAudio && it.body.isNotBlank() }.sortedByDescending { it.audioBytes }
+    var confirmAll by remember { mutableStateOf(false) }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp)) {
+        item {
+            SubHeader("Storage", nav)
+            Column(Modifier.padding(horizontal = 8.dp)) {
+                Text(AksModel.formatBytes(storage.audioBytes), style = MaterialTheme.typography.displaySmall, modifier = Modifier.padding(top = 12.dp))
+                Text("used by recordings · ${AksModel.formatBytes(storage.freeBytes)} free on this phone", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(16.dp))
+                Text("Text takes about 1% of the space of audio. Converting keeps your words and frees the rest. Each recording is removed only after its text is saved.",
+                    style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.height(16.dp))
+                if (!engineReady) Notice("Converting needs the offline speech pack (29.5 MB, once).", "Settings") { nav.go(Route.Settings) }
+                else if (voiceOnly.isNotEmpty()) Button(onClick = { confirmAll = true }, enabled = converting.isEmpty(),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary)) {
+                    Text("Convert all ${voiceOnly.size} voice notes and remove audio")
+                }
+            }
+        }
+        if (voiceOnly.isNotEmpty()) item { Text("Voice only", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(start = 8.dp, top = 28.dp, bottom = 4.dp)) }
+        items(voiceOnly, key = { it.id }) { e -> StorageRow(e, converting[e.id], "Convert", engineReady, onOpen = { nav.go(Route.Open(e.id)) }) { model.transcribe(e.id, removeAudio = true) } }
+        if (both.isNotEmpty()) item { Text("Text and audio", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(start = 8.dp, top = 28.dp, bottom = 4.dp)) }
+        items(both, key = { it.id }) { e -> StorageRow(e, null, "Remove audio", true, onOpen = { nav.go(Route.Open(e.id)) }) { model.removeAudio(e.id) } }
+        if (voiceOnly.isEmpty() && both.isEmpty()) item { Text("No recordings on this phone.", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(8.dp, 24.dp)) }
+        item { Spacer(Modifier.height(32.dp)) }
+    }
+    if (confirmAll) Confirm("Convert and remove audio?",
+        "Aks will turn ${voiceOnly.size} recordings into text on this phone, then delete each recording after its text is saved. Recordings with no recognisable words are kept.",
+        "Convert all", onYes = { confirmAll = false; model.convertAllVoiceNotes() }, onNo = { confirmAll = false })
+}
+
+@Composable
+private fun StorageRow(e: app.aks.journal.Entry, progress: Float?, action: String, enabled: Boolean, onOpen: () -> Unit, onAction: () -> Unit) {
+    Column(Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(horizontal = 8.dp, vertical = 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(e.heading, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+                Text("${DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(e.createdAt))} · ${clock(e.audioMs)} · ${AksModel.formatBytes(e.audioBytes)}",
+                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (progress == null) TextButton(onClick = onAction, enabled = enabled) { Text(action) }
+        }
+        progress?.let { LinearProgressIndicator(progress = { it }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp), color = MaterialTheme.colorScheme.tertiary) }
+    }
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+}
+
+@Composable
+fun PrivacyScreen(nav: Nav) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+        SubHeader("Privacy and terms", nav)
+        Column(Modifier.padding(horizontal = 8.dp)) {
+            listOf(
+                "Your journal stays on this phone" to "Entries live in an encrypted database and recordings in encrypted files, both in storage only Aks can read. The keys are held by Android's secure hardware. There is no account, no cloud sync, no analytics, no ads and no crash reporting.",
+                "The one download" to "If you choose to install the offline speech pack, Aks downloads one file (29.5 MB) from Hugging Face and checks its size and SHA-256 fingerprint before using it. Nothing about you is sent. After that, Aks works in airplane mode.",
+                "Speech recognition" to "Speak-to-text uses your phone's on-device recogniser when it has one, and never falls back to an online service. The offline speech pack runs inside Aks. Transcripts can contain mistakes; your recording is kept until you remove it.",
+                "Reading aloud" to "Aks only uses text-to-speech voices installed on the phone that need no internet.",
+                "Exports and backups" to "Exports are ordinary files saved where you choose; they are not encrypted. Backups are encrypted with your password (AES-256-GCM, PBKDF2 with 600,000 rounds). Aks cannot recover a forgotten password.",
+                "Deleting" to "You can delete one entry, one recording, or everything. Deleted data cannot be recovered unless you have a backup. Android's own cloud backup is switched off for Aks.",
+                "Not applicable" to "Aks has no website, cookies, payments, subscriptions, refunds, emails or user accounts, so policies for those do not apply. It is a personal tool and does not knowingly collect anyone's data, including children's.",
+                "Open-source parts" to "Newsreader typeface (SIL Open Font License). Shruti speech model and engine by Udgam Labs (Apache 2.0). SQLCipher (BSD-style licence).",
+                "Terms" to "Aks is provided as is, without warranty. Keep a backup of anything you can't afford to lose.",
+            ).forEach { (h, t) ->
+                Text(h, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 20.dp, bottom = 4.dp))
+                Text(t, style = MaterialTheme.typography.bodyMedium)
+            }
+            Spacer(Modifier.height(32.dp))
+        }
+    }
+}

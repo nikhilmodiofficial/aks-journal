@@ -1,3 +1,5 @@
 <resources>
-    <color name="aks_icon_background">#282B4A</color>
+    <color name="aks_icon_background">#F4F1EA</color>
+    <color name="aks_paper">#F4F1EA</color>
+    <color name="aks_paper_dark">#121211</color>
 </resources>
