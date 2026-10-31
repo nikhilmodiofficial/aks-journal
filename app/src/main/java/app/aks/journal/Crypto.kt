@@ -1,5 +1,8 @@
 package app.aks.journal
 
+// Semgrep gcm-detection is an audit rule that flags every AES-GCM call. Reviewed: each encryption
+// uses a fresh 12-byte SecureRandom nonce or a Keystore-generated IV; decryption reads the stored one.
+
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -35,14 +38,14 @@ object KeyBox {
     }
 
     fun encrypt(clear: ByteArray): ByteArray {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()) } // nosemgrep: gcm-detection
         return cipher.iv + cipher.doFinal(clear)
     }
 
     fun decrypt(data: ByteArray): ByteArray {
         require(data.size > IV + 16) { "Encrypted data is damaged." }
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, data, 0, IV))
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding") // nosemgrep: gcm-detection
+        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, data, 0, IV)) // nosemgrep: gcm-detection
         return cipher.doFinal(data, IV, data.size - IV)
     }
 

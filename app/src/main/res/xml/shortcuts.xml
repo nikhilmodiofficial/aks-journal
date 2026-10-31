@@ -1,11 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
-    <shortcut android:shortcutId="voice" android:enabled="true" android:icon="@drawable/ic_tile_mic"
-        android:shortcutShortLabel="@string/shortcut_voice">
-        <intent android:action="app.aks.journal.RECORD" android:targetPackage="app.aks.journal"
-            android:targetClass="app.aks.journal.MainActivity" />
-    </shortcut>
-    <shortcut android:shortcutId="write" android:enabled="true" android:icon="@drawable/ic_tile_mic"
+    <shortcut android:shortcutId="write" android:enabled="true" android:icon="@drawable/ic_shortcut_write"
         android:shortcutShortLabel="@string/shortcut_write">
         <intent android:action="app.aks.journal.WRITE" android:targetPackage="app.aks.journal"
             android:targetClass="app.aks.journal.MainActivity" />

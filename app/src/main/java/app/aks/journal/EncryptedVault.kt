@@ -1,5 +1,8 @@
 package app.aks.journal
 
+// Semgrep gcm-detection is an audit rule that flags every AES-GCM call. Reviewed: each encryption
+// uses a fresh 12-byte SecureRandom nonce or a Keystore-generated IV; decryption reads the stored one.
+
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -165,8 +168,8 @@ class EncryptedVault(context: Context) {
         require(passphrase.size in 8..128) { "Use a backup password between 8 and 128 characters." }
         val salt = ByteArray(BACKUP_SALT_BYTES).also { SecureRandom().nextBytes(it) }
         val iv = ByteArray(BACKUP_IV_BYTES).also { SecureRandom().nextBytes(it) }
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, deriveBackupKey(passphrase, salt), GCMParameterSpec(128, iv))
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding") // nosemgrep: gcm-detection
+        cipher.init(Cipher.ENCRYPT_MODE, deriveBackupKey(passphrase, salt), GCMParameterSpec(128, iv)) // nosemgrep: gcm-detection
         val buffered = BufferedOutputStream(output)
         buffered.write(BACKUP_MAGIC)
         buffered.write(BACKUP_VERSION)
@@ -190,8 +193,8 @@ class EncryptedVault(context: Context) {
         require(buffered.read() == BACKUP_VERSION) { "This backup version is not supported." }
         val salt = ByteArray(BACKUP_SALT_BYTES).also { readFully(buffered, it) }
         val iv = ByteArray(BACKUP_IV_BYTES).also { readFully(buffered, it) }
-        val outer = Cipher.getInstance("AES/GCM/NoPadding").apply {
-            init(Cipher.DECRYPT_MODE, deriveBackupKey(passphrase, salt), GCMParameterSpec(128, iv))
+        val outer = Cipher.getInstance("AES/GCM/NoPadding").apply { // nosemgrep: gcm-detection
+            init(Cipher.DECRYPT_MODE, deriveBackupKey(passphrase, salt), GCMParameterSpec(128, iv)) // nosemgrep: gcm-detection
         }
 
         // The decrypted ZIP is never written to disk. A random process-only key encrypts
@@ -200,8 +203,8 @@ class EncryptedVault(context: Context) {
         val stageIv = ByteArray(BACKUP_IV_BYTES).also { SecureRandom().nextBytes(it) }
         val staged = File(appContext.cacheDir, "aks-restore-${UUID.randomUUID()}.tmp")
         return try {
-            val stageCipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
-                init(Cipher.ENCRYPT_MODE, SecretKeySpec(stageKey, "AES"), GCMParameterSpec(128, stageIv))
+            val stageCipher = Cipher.getInstance("AES/GCM/NoPadding").apply { // nosemgrep: gcm-detection
+                init(Cipher.ENCRYPT_MODE, SecretKeySpec(stageKey, "AES"), GCMParameterSpec(128, stageIv)) // nosemgrep: gcm-detection
             }
             FileOutputStream(staged).use { output ->
                 output.write(stageIv)
@@ -231,8 +234,8 @@ class EncryptedVault(context: Context) {
             FileInputStream(staged).use { source ->
                 val stageIvRead = ByteArray(BACKUP_IV_BYTES).also { readFully(source, it) }
                 try {
-                    val stageDecrypt = Cipher.getInstance("AES/GCM/NoPadding").apply {
-                        init(Cipher.DECRYPT_MODE, SecretKeySpec(stageKey, "AES"), GCMParameterSpec(128, stageIvRead))
+                    val stageDecrypt = Cipher.getInstance("AES/GCM/NoPadding").apply { // nosemgrep: gcm-detection
+                        init(Cipher.DECRYPT_MODE, SecretKeySpec(stageKey, "AES"), GCMParameterSpec(128, stageIvRead)) // nosemgrep: gcm-detection
                     }
                     CipherInputStream(source, stageDecrypt).use { restoreBackupZip(it) }
                 } finally { stageIvRead.fill(0) }
@@ -537,7 +540,7 @@ private class VaultCrypto {
     }
 
     fun encrypt(clear: ByteArray): ByteArray {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding") // nosemgrep: gcm-detection
         cipher.init(Cipher.ENCRYPT_MODE, secretKey())
         val sealed = cipher.doFinal(clear)
         return try { header + cipher.iv + sealed } finally { sealed.fill(0) }
@@ -549,8 +552,8 @@ private class VaultCrypto {
         val iv = encrypted.copyOfRange(header.size, header.size + 12)
         val cipherText = encrypted.copyOfRange(header.size + 12, encrypted.size)
         return try {
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, iv))
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding") // nosemgrep: gcm-detection
+            cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, iv)) // nosemgrep: gcm-detection
             cipher.doFinal(cipherText)
         } finally {
             iv.fill(0)

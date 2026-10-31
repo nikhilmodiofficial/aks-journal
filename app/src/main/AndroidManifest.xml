@@ -20,8 +20,10 @@
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:theme="@style/AppTheme"
-        android:usesCleartextTraffic="false"
         android:networkSecurityConfig="@xml/network_security_config">
+        <!-- The launcher activity has to be exported. External intents can only open the app or a blank entry;
+             recording needs a per-install token that only our own tile holds (see MainActivity.tileToken). -->
+        <!-- nosemgrep: exported_activity -->
         <activity
             android:name=".MainActivity"
             android:exported="true"

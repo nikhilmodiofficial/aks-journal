@@ -1,0 +1,53 @@
+rules:
+  - id: aks-no-js-bridge
+    languages: [kotlin]
+    severity: ERROR
+    message: Never expose app code to page script. Use the origin-restricted WebMessageListener channel.
+    pattern: $W.addJavascriptInterface(...)
+  - id: aks-no-webview-debugging
+    languages: [kotlin]
+    severity: ERROR
+    message: WebView remote debugging would expose the speech engine page to adb.
+    pattern: WebView.setWebContentsDebuggingEnabled(true)
+  - id: aks-no-logging
+    languages: [kotlin]
+    severity: ERROR
+    message: Aks never logs. Journal text or transcripts must not reach logcat.
+    pattern-either:
+      - pattern: Log.$F(...)
+      - pattern: android.util.Log.$F(...)
+      - pattern: println(...)
+      - pattern: $E.printStackTrace()
+  - id: aks-weak-cipher
+    languages: [kotlin]
+    severity: ERROR
+    message: Only AES/GCM/NoPadding is allowed.
+    patterns:
+      - pattern: Cipher.getInstance("$MODE")
+      - metavariable-regex:
+          metavariable: $MODE
+          regex: ^(?!AES/GCM/NoPadding$).*
+  - id: aks-insecure-random
+    languages: [kotlin]
+    severity: ERROR
+    message: Use SecureRandom for anything security related.
+    pattern-either:
+      - pattern: java.util.Random(...)
+      - pattern: kotlin.random.Random.$F(...)
+  - id: aks-cleartext-url
+    languages: [kotlin]
+    severity: ERROR
+    message: Only HTTPS is allowed.
+    patterns:
+      - pattern: URL("$U")
+      - metavariable-regex:
+          metavariable: $U
+          regex: ^http://
+  - id: aks-world-readable
+    languages: [kotlin]
+    severity: ERROR
+    message: Files must stay app-private.
+    pattern-either:
+      - pattern: Context.MODE_WORLD_READABLE
+      - pattern: Context.MODE_WORLD_WRITEABLE
+      - pattern: $F.setReadable(true, false)

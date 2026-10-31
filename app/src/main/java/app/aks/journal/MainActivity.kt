@@ -122,7 +122,9 @@ class MainActivity : FragmentActivity(), Host {
 
     private fun handle(intent: Intent?) {
         when (intent?.action) {
-            ACTION_RECORD -> afterUnlock { withMicrophone { model.startVoiceNote(); if (model.capture.value != null) nav.go(Route.Capture) } }
+            // Only Aks's own tile knows the token, so no other app can make Aks start recording.
+            ACTION_RECORD -> if (intent.getStringExtra(EXTRA_TOKEN) == tileToken(this))
+                afterUnlock { withMicrophone { model.startVoiceNote(); if (model.capture.value != null) nav.go(Route.Capture) } }
             ACTION_WRITE -> afterUnlock { nav.go(Route.Open("new", Entry())) }
             "app.aks.journal.OPEN_EXPORTS" -> afterUnlock { nav.tab(Route.Today); nav.go(Route.Settings) }
         }
@@ -191,6 +193,13 @@ class MainActivity : FragmentActivity(), Host {
     companion object {
         const val ACTION_RECORD = "app.aks.journal.RECORD"
         const val ACTION_WRITE = "app.aks.journal.WRITE"
+        const val EXTRA_TOKEN = "token"
+
+        /** Random per-install secret shared only with our own tile service. */
+        fun tileToken(context: Context): String {
+            val p = context.getSharedPreferences("aks-tile", Context.MODE_PRIVATE)
+            return p.getString("t", null) ?: java.util.UUID.randomUUID().toString().also { p.edit().putString("t", it).apply() }
+        }
     }
 }
 
@@ -208,7 +217,8 @@ private fun LockScreen(onUnlock: () -> Unit) {
 /** Quick Settings tile: one tap from anywhere starts a voice note. */
 class RecordTileService : TileService() {
     override fun onClick() {
-        val intent = Intent(this, MainActivity::class.java).setAction(MainActivity.ACTION_RECORD).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val intent = Intent(this, MainActivity::class.java).setAction(MainActivity.ACTION_RECORD)
+            .putExtra(MainActivity.EXTRA_TOKEN, MainActivity.tileToken(this)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (Build.VERSION.SDK_INT >= 34) startActivityAndCollapse(PendingIntent.getActivity(this, 1, intent, PendingIntent.FLAG_IMMUTABLE))
         else @Suppress("DEPRECATION", "StartActivityAndCollapseDeprecated") startActivityAndCollapse(intent)
     }

@@ -1,5 +1,8 @@
 package app.aks.journal
 
+// Semgrep gcm-detection is an audit rule that flags every AES-GCM call. Reviewed: each encryption
+// uses a fresh 12-byte SecureRandom nonce or a Keystore-generated IV; decryption reads the stored one.
+
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
@@ -41,7 +44,7 @@ object BackupCodec {
 
         private fun record(type: Int, clear: ByteArray) {
             val nonce = ByteArray(12).also(SecureRandom()::nextBytes)
-            val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, nonce)); updateAAD(aad(index, type)) }
+            val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, nonce)); updateAAD(aad(index, type)) } // nosemgrep: gcm-detection
             val ct = c.doFinal(clear)
             data.writeByte(type); data.write(nonce); data.writeInt(ct.size); data.write(ct)
             index++
@@ -67,7 +70,7 @@ object BackupCodec {
             val nonce = ByteArray(12).also(data::readFully)
             val len = data.readInt().also { require(it in 16..MAX_RECORD) { "Backup record is damaged." } }
             val ct = ByteArray(len).also(data::readFully)
-            val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, nonce)); updateAAD(aad(index, type)) }
+            val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, nonce)); updateAAD(aad(index, type)) } // nosemgrep: gcm-detection
             val clear = try { c.doFinal(ct) } catch (_: javax.crypto.AEADBadTagException) {
                 error(if (index == 0L) "Wrong password, or this backup is damaged." else "This backup has been altered or damaged.")
             }

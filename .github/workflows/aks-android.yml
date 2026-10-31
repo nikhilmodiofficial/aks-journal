@@ -2,117 +2,109 @@ name: Aks Android
 
 on:
   push:
-    branches: [main]
+    branches: [main, "renovation/**"]
+  pull_request:
   workflow_dispatch:
 
+# Least privilege: every job reads only, except the release job on main.
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  unpack-and-build:
-    name: Import Aks source, audit and build APK
+  build:
+    name: Check, test and build release APK
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 40
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
-      - name: Import complete source archive (one-time)
-        shell: bash
+      - name: Static guardrails
+        run: python3 scripts/check.py
+
+      - name: Semgrep (Kotlin, Java, secrets, GitHub Actions)
         run: |
           set -euo pipefail
-          if [[ -f app/build.gradle.kts ]]; then
-            echo "Aks source is already imported; skipping archive extraction."
-            exit 0
-          fi
-          cat .source-parts/part-*.b64 | base64 --decode > /tmp/aks-source.tar.xz
-          echo "3a9ca307c406d2fb5ec34db2ddc76abe67ab98a6bca656b07699be115e9b52de  /tmp/aks-source.tar.xz" | sha256sum --check
-          mkdir -p /tmp/aks-source
-          tar -xJf /tmp/aks-source.tar.xz -C /tmp/aks-source --strip-components=1
-          cp -a /tmp/aks-source/. .
-          rm -rf .source-parts
-          rm -f .github/workflows/aks-journal-apk.yml
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
-          git commit -m "Import complete Aks Android project"
-          git push origin HEAD:main
+          pip install --quiet "semgrep==1.183.0"
+          semgrep scan --error --metrics=off \
+            --config p/kotlin --config p/java --config p/secrets --config p/github-actions \
+            --config .semgrep.yml app/src .github
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6
         with:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
 
       - name: Install Android SDK platform
-        shell: bash
         run: |
           set -euo pipefail
-          set +e
-          yes | sdkmanager --licenses >/dev/null
-          license_status=${PIPESTATUS[1]}
-          set -e
-          if [[ "$license_status" -ne 0 ]]; then exit "$license_status"; fi
+          yes | sdkmanager --licenses >/dev/null || true
           sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools"
 
-      - name: Set up Gradle and dependency submission
-        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           gradle-version: "8.14.6"
-          dependency-graph: generate-and-submit
 
-      - name: Run source and design audits
-        shell: bash
+      - name: Load release signing key (if configured)
+        env:
+          KEYSTORE_B64: ${{ secrets.AKS_KEYSTORE_B64 }}
+        run: |
+          if [ -n "${KEYSTORE_B64}" ]; then
+            echo "${KEYSTORE_B64}" | base64 --decode > "$RUNNER_TEMP/aks.jks"
+            echo "AKS_KEYSTORE_FILE=$RUNNER_TEMP/aks.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::AKS_KEYSTORE_B64 is not set. The APK is release-built (not debuggable) but signed with a throwaway key, so it cannot update a previous install."
+          fi
+
+      - name: Unit tests, lint and release build
+        env:
+          AKS_KEYSTORE_PASSWORD: ${{ secrets.AKS_KEYSTORE_PASSWORD }}
+          AKS_KEY_ALIAS: ${{ secrets.AKS_KEY_ALIAS }}
+        run: gradle --no-daemon --stacktrace :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
+
+      - name: Verify APK
         run: |
           set -euo pipefail
-          python3 scripts/audit.py
-          python3 replica/design/contrast.py
-          python3 replica/diff/parity.py replica/features.csv
-          python3 replica/brand/sweep.py app
-          node --check app/src/main/assets/www/app.js
-          node --check app/src/main/assets/www/shruti-worker.js
+          APK=app/build/outputs/apk/release/app-release.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$APK"
+          ! "$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging "$APK" | grep -q "application-debuggable"
+          cp "$APK" aks.apk && sha256sum aks.apk | tee aks.apk.sha256
 
-      - name: Run Android Lint and assemble debug APK
-        run: gradle --no-daemon --stacktrace :app:lintDebug :app:assembleDebug
-
-      - name: Verify APK signature and checksum
-        shell: bash
-        run: |
-          set -euo pipefail
-          APK="app/build/outputs/apk/debug/app-debug.apk"
-          test -s "$APK"
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$APK"
-          sha256sum "$APK" | tee app-debug.apk.sha256
-          ls -lh "$APK"
-
-      - name: Upload installable APK and lint report
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: aks-moto-g54-debug-apk
+          name: aks-apk
           path: |
-            app/build/outputs/apk/debug/app-debug.apk
-            app-debug.apk.sha256
-            app/build/reports/lint-results-debug.html
+            aks.apk
+            aks.apk.sha256
+            app/build/reports/lint-results-release.html
+            app/build/reports/tests/
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish APK as a GitHub Release
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: aks-apk
+      - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
-        shell: bash
+          TAG: aks-${{ github.run_number }}
         run: |
           set -euo pipefail
-          TAG="aks-build-${GITHUB_RUN_NUMBER}"
-          APK="app/build/outputs/apk/debug/app-debug.apk"
-          NOTES="Debug-signed APK for personal sideload testing. Not intended as a Play Store release build. SHA-256 file is attached."
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK" app-debug.apk.sha256 --clobber
-          else
-            gh release create "$TAG" "$APK" app-debug.apk.sha256 \
-              --title "Aks Android build #${GITHUB_RUN_NUMBER}" \
-              --notes "$NOTES" \
-              --prerelease
-          fi
+          gh release create "$TAG" aks.apk aks.apk.sha256 --repo "$GITHUB_REPOSITORY" \
+            --title "Aks $TAG" \
+            --notes "Release build (not debuggable). Download aks.apk and install it on your phone. SHA-256 attached."

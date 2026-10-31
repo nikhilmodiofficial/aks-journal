@@ -78,7 +78,9 @@ class JournalDb(context: Context) {
 
     /** Ids whose text contains every term (prefix match). Terms must already be normalised. */
     fun match(terms: List<String>): Set<String> {
-        val safe = terms.map { it.filter(Char::isLetterOrDigit) }.filter { it.length >= 2 }
+        // Keep letters, digits and Indic vowel signs (matras are marks, not letters); drop FTS syntax.
+        val safe = terms.map { t -> t.filter { it.isLetterOrDigit() || it.category == CharCategory.NON_SPACING_MARK || it.category == CharCategory.COMBINING_SPACING_MARK } }
+            .filter { it.length >= 2 }
         if (safe.isEmpty()) return emptySet()
         val query = safe.joinToString(" ") { "$it*" }
         return db.query("SELECT e.id FROM entries_fts f JOIN entries e ON e.rowid = f.docid WHERE entries_fts MATCH ?", arrayOf(query))

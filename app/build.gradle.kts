@@ -28,7 +28,7 @@ android {
         if (releaseKeystore != null) create("release") {
             storeFile = releaseKeystore
             storePassword = System.getenv("AKS_KEYSTORE_PASSWORD")
-            keyAlias = System.getenv("AKS_KEY_ALIAS") ?: "aks"
+            keyAlias = System.getenv("AKS_KEY_ALIAS")?.takeIf { it.isNotBlank() } ?: "aks"
             keyPassword = System.getenv("AKS_KEYSTORE_PASSWORD")
         }
     }

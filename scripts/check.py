@@ -16,7 +16,9 @@ need("setWebContentsDebuggingEnabled(true)" not in kotlin, "WebView debugging mu
 need(not re.search(r"Log\.[ewdiv]\(", kotlin), "No android.util.Log calls: journal text must never reach logcat.")
 need(not re.search(r"http://(?!schemas\.)", kotlin + manifest), "No cleartext http:// URLs (XML namespaces excepted).")
 need('android:allowBackup="false"' in manifest, "Android cloud backup must be off.")
-need('android:usesCleartextTraffic="false"' in manifest, "Cleartext traffic must be off.")
+nsc = (src / "res/xml/network_security_config.xml").read_text()
+need('cleartextTrafficPermitted="false"' in nsc and "networkSecurityConfig" in manifest, "Cleartext traffic must be off (network security config).")
+need("tileToken" in kotlin, "External intents must not be able to start a recording.")
 exported = re.findall(r'<(activity|service|receiver)[^>]*android:exported="true"[^>]*android:name="([^"]+)"|<(?:activity|service|receiver)[^>]*android:name="([^"]+)"[^>]*android:exported="true"', manifest)
 names = {n for t in exported for n in t[1:] if n}
 need(names <= {".MainActivity", ".RecordTileService"}, f"Unexpected exported components: {sorted(names)}")
