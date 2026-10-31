@@ -67,7 +67,20 @@ jobs:
         env:
           AKS_KEYSTORE_PASSWORD: ${{ secrets.AKS_KEYSTORE_PASSWORD }}
           AKS_KEY_ALIAS: ${{ secrets.AKS_KEY_ALIAS }}
-        run: gradle --no-daemon --stacktrace :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
+        run: |
+          set -o pipefail
+          gradle --no-daemon --continue :app:testDebugUnitTest :app:lintRelease :app:assembleRelease 2>&1 | tee build.log
+
+      - name: Report build errors as an annotation
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import re
+          lines = open("build.log", errors="replace").read().splitlines()
+          keep = [l for l in lines if not l.startswith("> Task") and re.match(r"^(e: |> )|.*(error:|FAILED|What went wrong|Could not)", l)]
+          text = "\n".join(dict.fromkeys(keep))[:60000] or "\n".join(lines[-80:])
+          print("::error title=Build errors::" + text.replace("%", "%25").replace("\r", "").replace("\n", "%0A"))
+          PY
 
       - name: Verify APK
         run: |
