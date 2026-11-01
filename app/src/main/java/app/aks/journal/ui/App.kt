@@ -128,7 +128,8 @@ fun TodayScreen(model: AksModel, host: Host, nav: Nav) {
     }
     // Reading on top, capturing at the bottom where the thumb rests.
     Column(Modifier.fillMaxSize()) {
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp)) {
+        Box(Modifier.weight(1f)) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp)) {
             Header(nav)
             Spacer(Modifier.height(16.dp))
             Text(DateFormat.getDateInstance(DateFormat.FULL).format(Date()), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -160,6 +161,11 @@ fun TodayScreen(model: AksModel, host: Host, nav: Nav) {
                 EntryRow(past, showYear = true) { nav.go(Route.Open(past.id)) }
             }
             Spacer(Modifier.height(24.dp))
+        }
+            // A soft fade so the list sinks under the dock instead of being cut off.
+            val bg = MaterialTheme.colorScheme.background
+            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(28.dp)
+                .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(bg.copy(alpha = 0f), bg))))
         }
         CaptureDock(model, host, nav)
     }
