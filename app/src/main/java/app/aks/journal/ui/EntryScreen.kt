@@ -5,7 +5,11 @@ package app.aks.journal.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -34,8 +38,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -48,7 +50,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import app.aks.journal.AksModel
@@ -111,23 +112,29 @@ fun EntryScreen(model: AksModel, host: Host, nav: Nav, route: Route.Open) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp)) {
             if (base.fromVoice) Text("Written from speech. Worth a quick read for wrong words.",
                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+            Spacer(Modifier.height(8.dp))
             Bare(title, { title = it }, "Title", MaterialTheme.typography.headlineSmall)
+            Spacer(Modifier.height(12.dp))
             if (base.hasAudio) AudioCard(
                 e = base, playing = playing == base.id, progress = converting[base.id], engineReady = engineReady,
                 onPlay = { model.togglePlay(base.id) },
                 onConvert = { remove -> if (engineReady) model.transcribe(base.id, remove) else nav.go(Route.Settings) },
                 onRemove = { confirm = "audio" },
             )
+            Spacer(Modifier.height(8.dp))
             Bare(body, { body = it }, if (base.hasAudio) "Add a note to this recording" else "Write freely. It saves itself.", MaterialTheme.typography.bodyLarge, minLines = 8)
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 12.dp))
             Text("Mood", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 MOODS.forEachIndexed { i, name ->
                     FilterChip(selected = mood == i + 1, onClick = { mood = if (mood == i + 1) 0 else i + 1 }, label = { Text(name) },
                         colors = FilterChipDefaults.filterChipColors(selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer))
                 }
             }
-            Bare(tags, { tags = it }, "Tags, separated by commas", MaterialTheme.typography.bodyMedium)
+            Spacer(Modifier.height(20.dp))
+            Text("Tags", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(6.dp))
+            Bare(tags, { tags = it }, "work, family, ideas", MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(40.dp))
         }
     }
@@ -182,16 +189,21 @@ private fun AudioCard(e: Entry, playing: Boolean, progress: Float?, engineReady:
     }
 }
 
+/** A borderless field whose text lines up exactly with the labels around it (no inner padding). */
 @Composable
-fun Bare(value: String, onChange: (String) -> Unit, hint: String, style: TextStyle, minLines: Int = 1) = TextField(
-    value = value, onValueChange = onChange, textStyle = style, minLines = minLines, modifier = Modifier.fillMaxWidth(),
-    placeholder = { Text(hint, style = style, color = MaterialTheme.colorScheme.onSurfaceVariant) },
-    colors = TextFieldDefaults.colors(
-        focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
-        focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
-        cursorColor = MaterialTheme.colorScheme.tertiary,
-    ),
-)
+fun Bare(value: String, onChange: (String) -> Unit, hint: String, style: TextStyle, minLines: Int = 1) {
+    val color = MaterialTheme.colorScheme.onSurface
+    BasicTextField(
+        value = value, onValueChange = onChange, textStyle = style.copy(color = color), minLines = minLines,
+        cursorBrush = SolidColor(MaterialTheme.colorScheme.tertiary), modifier = Modifier.fillMaxWidth(),
+        decorationBox = { inner ->
+            Box {
+                if (value.isEmpty()) Text(hint, style = style, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                inner()
+            }
+        },
+    )
+}
 
 @Composable
 fun ExportDialog(hasAudio: Boolean, onDismiss: () -> Unit, onPick: (String) -> Unit) = AlertDialog(

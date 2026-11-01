@@ -109,7 +109,8 @@ fun AksApp(model: AksModel, host: Host, nav: Nav, onExit: () -> Unit) {
                 Route.Storage -> StorageScreen(model, nav)
                 Route.Privacy -> PrivacyScreen(nav)
                 Route.Capture -> CaptureScreen(model, nav)
-                is Route.Open -> EntryScreen(model, host, nav, top)
+                // Keyed by route so moving from one entry straight to another never reuses its state.
+                is Route.Open -> androidx.compose.runtime.key(top) { EntryScreen(model, host, nav, top) }
             }
         }
     }

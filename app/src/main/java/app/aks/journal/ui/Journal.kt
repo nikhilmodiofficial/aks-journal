@@ -48,6 +48,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
 import app.aks.journal.AksModel
 import app.aks.journal.Search
 import kotlinx.coroutines.Dispatchers
@@ -82,7 +84,7 @@ fun JournalScreen(model: AksModel, nav: Nav) {
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = ScreenPadding) {
         item { Header(nav); Text("Journal", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(top = 12.dp, bottom = 16.dp)) }
-        item { SearchField(query, { query = it; day = null }, "Search words, names, or 'last week'") }
+        item { SearchField(query, { query = it; day = null }, "Search, or try 'last week'") }
         if (query.isBlank()) item {
             MonthGrid(cal, daysWithEntries, day, onDay = { day = if (day == it) null else it },
                 onPrev = { month++; day = null }, onNext = { if (month > 0) { month--; day = null } }, canNext = month > 0)
@@ -152,7 +154,8 @@ private fun MonthGrid(cal: Calendar, marked: Set<Int>, selected: Int?, onDay: (I
 @Composable
 fun SearchField(value: String, onChange: (String) -> Unit, hint: String) = OutlinedTextField(
     value = value, onValueChange = onChange, singleLine = true, modifier = Modifier.fillMaxWidth(),
-    placeholder = { Text(hint) }, leadingIcon = { Icon(Icons.Outlined.Search, null) },
+    textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 16.sp),
+    placeholder = { Text(hint, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 16.sp), maxLines = 1, overflow = TextOverflow.Ellipsis) }, leadingIcon = { Icon(Icons.Outlined.Search, null) },
     trailingIcon = { if (value.isNotEmpty()) IconButton(onClick = { onChange("") }) { Icon(Icons.Outlined.Close, contentDescription = "Clear") } },
     shape = MaterialTheme.shapes.medium,
     colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant, focusedBorderColor = MaterialTheme.colorScheme.outline),

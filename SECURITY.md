@@ -37,13 +37,14 @@ Aks runs on one device and has no account. It removes server-side attack surface
 
 ## Repository and CI
 
-- GitHub Actions are pinned to commit SHAs, with `contents: read` by default. Only the release job on `main` can write, and checkout does not keep credentials.
+- GitHub Actions are pinned to commit SHAs, with `contents: read` by default. Two jobs can write: the release job on `main`, and the screenshot job, which only pushes PNGs to a separate `screenshots` branch and never runs on `main`. Checkout in the build job does not keep credentials.
 - Every push runs:
   - `scripts/check.py`, which blocks a JS bridge, logging, cleartext URLs, unexpected exported components and low-contrast colours;
   - Semgrep 1.183.0, with `p/kotlin`, `p/java`, `p/secrets`, `p/github-actions` and our `.semgrep.yml`;
   - unit tests, Android Lint, and a release build with signature verification.
 - Dependabot watches Gradle and Actions weekly.
 - On GitHub Free, a **private** repository cannot use branch protection, rulesets or CodeQL code scanning. Semgrep in CI covers static analysis instead. If the repo moves to Pro or becomes public, turn on protection for `main` (require the CI check, block force-push).
+- Screenshots come from the debug build with sample data (`src/debug/DemoHooks.kt`). The release build has a no-op version of that file, so none of it ships.
 - Signing keys stay in repository secrets. Nothing secret is committed.
 
 ## Not applicable, and why

@@ -124,6 +124,11 @@ class MainActivity : FragmentActivity(), Host {
         if (savedInstanceState == null) handle(intent)
     }
 
+    // The activity handles theme changes itself, so system bar icons must be re-tinted here.
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig); enableEdgeToEdge()
+    }
+
     override fun onSaveInstanceState(out: Bundle) {
         super.onSaveInstanceState(out)
         out.putBoolean("locked", locked.value); out.putLong("stoppedAt", stoppedAt); out.putBoolean("expectingReturn", expectingReturn)
