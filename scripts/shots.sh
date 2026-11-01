@@ -8,8 +8,11 @@ adb install -r -g "$APK"
 adb shell settings put global window_animation_scale 0
 adb shell settings put global transition_animation_scale 0
 adb shell settings put global animator_duration_scale 0
+# Slow CI emulators show "System UI isn't responding"; hide such dialogs and let the system settle.
+adb shell settings put global hide_error_dialogs 1 || true
+sleep 45
 demo() { adb shell am start -W -n "$PKG/.MainActivity" -a "$PKG.DEMO" "$@" >/dev/null; sleep 3; }
-shoot() { adb exec-out screencap -p > "shots/$1.png"; echo "shot $1"; }
+shoot() { adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null 2>&1 || true; sleep 1; adb exec-out screencap -p > "shots/$1.png"; echo "shot $1"; }
 demo --ez seed true --es route today
 sleep 4
 for mode in light dark; do
