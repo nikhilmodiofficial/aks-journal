@@ -6,6 +6,8 @@ import android.os.StatFs
 import android.speech.tts.TextToSpeech
 import app.aks.journal.ui.Nav
 import app.aks.journal.ui.PREF_THEME
+import app.aks.journal.ui.PREF_SPEECH_LANG
+import kotlinx.coroutines.delay
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
@@ -35,6 +37,8 @@ data class Capture(
     val partial: String = "",
     val engine: String = "",
     val saving: Boolean = false,
+    /** Some speech may be missing from the text (an engine stopped mid-way). The audio is then kept. */
+    val gap: Boolean = false,
 )
 
 data class Storage(val audioBytes: Long, val voiceOnly: Int, val freeBytes: Long)
@@ -45,7 +49,7 @@ class AksModel(app: Application) : AndroidViewModel(app) {
     private val audio = AudioStore(ctx)
     val prefs = ReminderScheduler.prefs(ctx)
     val engine = ShrutiEngine(ctx)
-    private val dictation = PhoneDictation(ctx)
+    private val phone = PhoneTranscriber(ctx)
     private var recorder: Recorder? = null
     private var chunks = Channel<ShortArray>(Channel.UNLIMITED)
     private var chunkJob: Job? = null
@@ -72,7 +76,7 @@ class AksModel(app: Application) : AndroidViewModel(app) {
     var engineInstalled: Boolean
         get() = _engineInstalled.value
         private set(v) { _engineInstalled.value = v }
-    var dictationAvailable = false; private set
+    val dictationAvailable get() = runCatching { phone.available }.getOrDefault(false)
     /** "system" | "light" | "dark" */
     private val _theme = MutableStateFlow(prefs.getString(PREF_THEME, "system") ?: "system")
     val themeMode: StateFlow<String> = _theme.asStateFlow()
@@ -106,7 +110,6 @@ class AksModel(app: Application) : AndroidViewModel(app) {
                 say("Aks could not open your journal on this phone (${e.javaClass.simpleName}). Restore from a backup in Settings if this keeps happening.")
             } finally { _ready.value = true }
         }
-        dictationAvailable = runCatching { dictation.available }.getOrDefault(false)
         tts = TextToSpeech(ctx) {}
     }
 
@@ -116,7 +119,7 @@ class AksModel(app: Application) : AndroidViewModel(app) {
     val nav = Nav()
     private suspend fun reload() { _entries.value = withContext(Dispatchers.IO) { db.all() } }
     private fun io(block: suspend () -> Unit) = viewModelScope.launch(Dispatchers.IO) {
-        try { block() } catch (e: Exception) { say(e.message ?: "Something went wrong.") }
+        try { block() } catch (e: Exception) { say(e.message ?: "Something went wrong. Please try again.") }
     }
     private suspend fun <T> write(block: suspend () -> T): T = writeLock.withLock { block() }
 
@@ -202,46 +205,62 @@ class AksModel(app: Application) : AndroidViewModel(app) {
         if (_capture.value != null) return
         runCatching { recorder = Recorder(ctx.cacheDir).also { it.start() } }
             .onSuccess { _capture.value = Capture(CaptureMode.Voice, engine = "Recording on this phone"); RecordingService.start(ctx) }
-            .onFailure { say(it.message ?: "Could not start the microphone.") }
+            .onFailure { say(it.message ?: "Couldn't start the microphone. Another app may be using it.") }
     }
 
-    fun startSpeakToText() {
-        if (_capture.value != null) return
-        if (dictationAvailable) {
-            _capture.value = Capture(CaptureMode.SpeakToText, engine = "Phone's offline recogniser")
-            dictation.onPartial = { p -> _capture.update { it?.copy(partial = p) } }
-            dictation.onFinal = { t -> _capture.update { it?.copy(text = join(it.text, t), partial = "") } }
-            // If the phone's recogniser fails, never leave you talking to nothing: switch to the
-            // offline speech pack if it's installed, otherwise keep recording your voice.
-            dictation.onError = { msg ->
-                if (engineInstalled) { say("$msg Switching to the offline speech pack."); switchToShrutiCapture() }
-                else { say("$msg Your voice is being recorded instead; turn it into text later."); switchToRecordingOnly() }
-            }
-            dictation.start()
-            RecordingService.start(ctx)
-        } else if (engineInstalled) {
-            switchToShrutiCapture()
-        } else say("Speak-to-text needs the offline speech pack on this phone. Install it in Settings, or save a voice note now and convert it later.")
-    }
+    /** True when this phone can turn speech into text now: its own recogniser, or Aks's speech pack. */
+    val canSpeakToText get() = phone.available || engineInstalled
 
-    private fun switchToRecordingOnly() {
-        dictation.stop()
-        runCatching { recorder = Recorder(ctx.cacheDir).also { it.start() } }
-            .onFailure { say(it.message ?: "Could not start the microphone."); _capture.value = null; RecordingService.stop(ctx); return }
-        _capture.update { (it ?: Capture(CaptureMode.SpeakToText)).copy(engine = "Recording your voice. Turn it into text later.") }
-    }
-
-    private fun switchToShrutiCapture() {
-        dictation.stop()
-        val queue = Channel<ShortArray>(Channel.UNLIMITED).also { chunks = it }
-        runCatching { recorder = Recorder(ctx.cacheDir).also { r -> r.start { queue.trySend(it) } } }
-            .onFailure { say(it.message ?: "Could not start the microphone."); _capture.value = null; return }
-        _capture.update { (it ?: Capture(CaptureMode.SpeakToText)).copy(engine = "Offline speech pack") }
+    /**
+     * Speak to text. Aks always records the audio itself, so nothing said is ever lost; the text comes
+     * from the phone's recogniser (fed from that recording) or, failing that, from the speech pack.
+     * Returns false, recording nothing, when neither exists, so the UI can offer the speech pack.
+     */
+    fun startSpeakToText(): Boolean {
+        if (_capture.value != null) return true
+        if (!canSpeakToText) return false
+        val rec = runCatching { Recorder(ctx.cacheDir).also { it.start() } }
+            .getOrElse { say(it.message ?: "Couldn't start the microphone. Another app may be using it."); return true }
+        recorder = rec
         RecordingService.start(ctx)
+        if (phone.available) {
+            _capture.value = Capture(CaptureMode.SpeakToText, engine = "Typing as you speak")
+            phone.language = prefs.getString(PREF_SPEECH_LANG, "en-IN") ?: "en-IN"
+            phone.onPartial = { p -> _capture.update { it?.copy(partial = p) } }
+            phone.onSegment = { t -> _capture.update { it?.copy(text = Tidy.join(it.text, t), partial = "") } }
+            phone.onFailed = { phoneFailed() }
+            phone.start()
+            rec.onPcm = phone::feed
+            watchSilence(rec)
+        } else useSpeechPack(rec, switching = false)
+        return true
+    }
+
+    /** The phone's recogniser gave up mid-way. The recording never stopped; carry on quietly. */
+    private fun phoneFailed() {
+        val rec = recorder ?: return
+        rec.onPcm = null
+        if (engineInstalled) useSpeechPack(rec, switching = true)
+        else _capture.update { it?.copy(gap = true, partial = "", engine = "Still recording. The rest is kept as audio.") }
+    }
+
+    /** If Android gives the mic to the recogniser instead of sharing it, stop the recogniser: the recording comes first. */
+    private fun watchSilence(rec: Recorder) = viewModelScope.launch {
+        while (recorder === rec && _capture.value?.saving == false) {
+            if (rec.onPcm != null && rec.silencedMs > 1_500) { phone.cancel(); phoneFailed(); break }
+            delay(250)
+        }
+    }
+
+    private fun useSpeechPack(rec: Recorder, switching: Boolean) {
+        val queue = Channel<ShortArray>(Channel.UNLIMITED).also { chunks = it }
+        _capture.update { (it ?: Capture(CaptureMode.SpeakToText)).copy(engine = "Typing as you speak", gap = switching || (it?.gap == true), partial = "") }
+        rec.onChunk = { queue.trySend(it) }
         chunkJob = viewModelScope.launch(Dispatchers.IO) {
             for (chunk in queue) {
-                val text = runCatching { engine.transcribe(AudioCodec.pcmToFloats(chunk)) }.getOrElse { "" }
-                if (text.isNotBlank()) _capture.update { it?.copy(text = join(it.text, text)) }
+                val text = runCatching { engine.transcribe(AudioCodec.pcmToFloats(chunk)) }
+                    .getOrElse { _capture.update { c -> c?.copy(gap = true) }; "" }
+                if (text.isNotBlank()) _capture.update { it?.copy(text = Tidy.join(it.text, text)) }
             }
         }
     }
@@ -253,21 +272,24 @@ class AksModel(app: Application) : AndroidViewModel(app) {
         val cap = _capture.value ?: return
         if (cap.saving) return
         _capture.value = cap.copy(saving = true)
-        dictation.stop()
         val rec = recorder; recorder = null
         io { try {
             val pcm = rec?.stop()
-            if (cap.mode == CaptureMode.SpeakToText && pcm != null) {
-                // Let the last chunk finish transcribing before saving.
-                chunks.close(); chunkJob?.join(); chunkJob = null
+            if (cap.mode == CaptureMode.SpeakToText) {
+                // Let the recogniser and the last chunk deliver their final words before saving.
+                phone.finish(); chunks.close(); chunkJob?.join(); chunkJob = null
             }
-            val text = join(_capture.value?.text.orEmpty(), _capture.value?.partial.orEmpty()).trim()
-            val keepAudio = cap.mode == CaptureMode.Voice || (text.isBlank() && pcm != null)
+            val now = _capture.value ?: cap
+            val text = Tidy.join(now.text, now.partial).trim()
+            // Speak to text keeps only the words, unless some may be missing: then the audio stays too.
+            val keepAudio = cap.mode == CaptureMode.Voice || text.isBlank() || now.gap
             var e = Entry(createdAt = cap.startedAt, body = text, fromVoice = text.isNotBlank())
             if (keepAudio && pcm != null && pcm.length() > SAMPLE_RATE) e = voiceEntry(e, pcm)
-            else if (cap.mode == CaptureMode.Voice) say("That was too short to keep. Hold on a little longer next time.")
+            else if (cap.mode == CaptureMode.Voice) say("That was too short to save. Record for at least a second.")
             pcm?.delete()
-            if (cap.mode == CaptureMode.SpeakToText && keepAudio && e.hasAudio) say("No words were recognised, so your recording was kept as a voice note.")
+            if (cap.mode == CaptureMode.SpeakToText && e.hasAudio) say(
+                if (text.isBlank()) "No words were caught, so your recording was saved as a voice note."
+                else "Saved. A few words may be missing, so the recording is kept with the text. Open the entry and tap Turn into text to redo it.")
             if (!e.isEmpty) write { db.save(e) }
             reload()
             // Navigate first, then end the capture, so the capture screen never pops itself.
@@ -276,7 +298,7 @@ class AksModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun discardCapture() {
-        dictation.stop()
+        phone.cancel()
         val rec = recorder; recorder = null
         viewModelScope.launch(Dispatchers.IO) { rec?.stop()?.delete() }
         RecordingService.stop(ctx)
@@ -294,15 +316,15 @@ class AksModel(app: Application) : AndroidViewModel(app) {
     /** Converts every voice note that has no text yet, then removes its audio. */
     fun convertAllVoiceNotes() = io {
         val targets = _entries.value.filter { it.hasAudio && it.body.isBlank() }
-        if (targets.isEmpty()) { say("Every voice note already has text."); return@io }
+        if (targets.isEmpty()) { say("All your recordings already have text."); return@io }
         var freed = 0L; var done = 0
         for (e in targets) runCatching { transcribeNow(e.id, removeAudio = true) }.onSuccess { if (it) { done++; freed += e.audioBytes } }
         val left = targets.size - done
-        say("Converted $done of ${targets.size} voice notes and freed ${formatBytes(freed)}." + if (left > 0) " $left kept their audio because no words were found or they could not be read." else "")
+        say("Turned $done of ${targets.size} recordings into text and freed ${formatBytes(freed)}." + if (left > 0) " $left kept as audio: no clear words were found in them." else "")
     }
 
     private suspend fun transcribeNow(id: String, removeAudio: Boolean): Boolean {
-        check(engineInstalled) { "Converting needs the offline speech pack. Install it in Settings (29.5 MB, once)." }
+        check(engineInstalled) { "First download the speech pack in Settings › Speech (29.5 MB, once)." }
         if (db.get(id) == null) return false
         val clip = audio.read(id) ?: error("This recording could not be read.")
         val tmp = File(ctx.cacheDir, "decode-$id")
@@ -430,7 +452,7 @@ class AksModel(app: Application) : AndroidViewModel(app) {
         return staged.size
     }
 
-    override fun onCleared() { player.stop(); tts?.shutdown(); dictation.stop(); recorder?.stop(); RecordingService.stop(ctx) }
+    override fun onCleared() { player.stop(); tts?.shutdown(); phone.cancel(); recorder?.stop(); RecordingService.stop(ctx) }
 
     companion object {
         private const val STAGE = "stage-"

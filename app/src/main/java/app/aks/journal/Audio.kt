@@ -73,15 +73,22 @@ class Player {
 class Recorder(private val cacheDir: File) {
     @Volatile var level = 0f; private set
     @Volatile var running = false; private set
+    /** Every buffer as it arrives (for a live recogniser). Can be set or cleared while recording. */
+    @Volatile var onPcm: ((ShortArray, Int) -> Unit)? = null
+    /** ~6-12 s windows cut at a pause (for the speech pack). Can be set or cleared while recording. */
+    @Volatile var onChunk: ((ShortArray) -> Unit)? = null
+    /** How long the input has been exact digital silence: Android does this when another app takes the mic. */
+    @Volatile var silencedMs = 0; private set
     var pcmFile: File? = null; private set
     private var thread: Thread? = null
 
     @SuppressLint("MissingPermission") // Callers check RECORD_AUDIO first.
     fun start(onChunk: ((ShortArray) -> Unit)? = null) {
+        if (onChunk != null) this.onChunk = onChunk
         val minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val record = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT, max(minBuf, SAMPLE_RATE))
-        check(record.state == AudioRecord.STATE_INITIALIZED) { "The microphone is busy." }
+        check(record.state == AudioRecord.STATE_INITIALIZED) { "The microphone is busy. Close any app that is recording and try again." }
         val out = File(cacheDir, "rec-${System.currentTimeMillis()}.pcm").also { pcmFile = it }
         running = true
         record.startRecording()
@@ -99,14 +106,17 @@ class Recorder(private val cacheDir: File) {
                     stream.write(bytes.array(), 0, n * 2); stream.flush()
                     var peak = 0; for (i in 0 until n) peak = max(peak, abs(buf[i].toInt()))
                     level = (peak / 12_000f).coerceIn(0f, 1f)
-                    if (onChunk != null) {
+                    silencedMs = if (peak == 0) silencedMs + n * 1000 / SAMPLE_RATE else 0
+                    onPcm?.invoke(buf, n)
+                    val onChunk = onChunk
+                    if (onChunk == null) filled = 0 else {
                         System.arraycopy(buf, 0, window, filled, n); filled += n
                         quietMs = if (peak < 900) quietMs + 100 else 0
                         val secs = filled / SAMPLE_RATE
                         if ((secs >= 6 && quietMs >= 400) || secs >= 12) { onChunk(window.copyOf(filled)); filled = 0 }
                     }
                 }
-                if (onChunk != null && filled > SAMPLE_RATE / 2) onChunk(window.copyOf(filled))
+                onChunk?.let { if (filled > SAMPLE_RATE / 2) it(window.copyOf(filled)) }
             }
             record.runCatching { stop(); release() }
         }.apply { name = "aks-recorder"; start() }

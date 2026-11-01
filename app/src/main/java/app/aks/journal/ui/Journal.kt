@@ -97,7 +97,7 @@ fun JournalScreen(model: AksModel, nav: Nav) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         }
         items(shown, key = { it.id }) { EntryRow(it) { nav.go(Route.Open(it.id)) } }
-        if (shown.isEmpty()) item { Text(if (query.isBlank()) "Nothing here yet." else "No entries match. Try a shorter word.",
+        if (shown.isEmpty()) item { Text(if (query.isBlank()) "No entries yet. Add your first from Today." else "No entries match. Try a shorter word.",
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 20.dp)) }
         item { Spacer(Modifier.height(24.dp)) }
     }

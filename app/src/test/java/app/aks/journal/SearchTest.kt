@@ -39,3 +39,14 @@ class SearchTest {
         assertEquals(listOf(a, b), Search.rank(listOf(b, a), listOf("vork")).map { it.entry })
     }
 }
+
+class TidyTest {
+    @org.junit.Test fun dropsWordsRepeatedAcrossChunks() =
+        org.junit.Assert.assertEquals("aaj office mein meeting thi", Tidy.join("aaj office mein", "mein meeting thi"))
+    @org.junit.Test fun capitalisesAfterFullStop() =
+        org.junit.Assert.assertEquals("It went well. Then we left", Tidy.join("It went well.", "then we left"))
+    @org.junit.Test fun emptySidesAreFine() {
+        org.junit.Assert.assertEquals("Hello", Tidy.join("", "hello"))
+        org.junit.Assert.assertEquals("hello", Tidy.join("hello", "  "))
+    }
+}

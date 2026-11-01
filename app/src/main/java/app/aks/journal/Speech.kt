@@ -37,47 +37,89 @@ import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * The phone's own on-device recogniser, kept listening across pauses. It never falls back
- * to a cloud recogniser: if on-device recognition is missing, [available] is false.
+ * The phone's own on-device recogniser, fed from Aks's recording instead of the microphone.
+ *
+ * Android's recogniser is built for short commands and stops at a pause. Since Android 13 an app
+ * can pass its own audio through a pipe (EXTRA_AUDIO_SOURCE) and ask for a segmented session, in
+ * which "the recognition session will end when and only when the audio is closed". Aks therefore
+ * keeps the microphone itself (so every word is recorded no matter what the recogniser does) and
+ * streams a copy to the recogniser. If a recogniser ends early anyway, a new session is started on
+ * the same stream; if it fails, [onFailed] tells the caller, and the recording is still complete.
+ * It never uses a cloud recogniser.
  */
-class PhoneDictation(private val context: Context) {
-    private var recognizer: SpeechRecognizer? = null
-    private var active = false
-    /** After one failure we retry with the plainest request (no language switching), which more recognisers accept. */
-    private var plain = false
+class PhoneTranscriber(private val context: Context) {
+    val available: Boolean get() = Build.VERSION.SDK_INT >= 33 && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+    var language = "en-IN"
     var onPartial: (String) -> Unit = {}
-    var onFinal: (String) -> Unit = {}
-    var onError: (String) -> Unit = {}
+    var onSegment: (String) -> Unit = {}
+    var onFailed: () -> Unit = {}
 
-    val available get() = SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+    private val main = Handler(Looper.getMainLooper())
+    private val queue = java.util.concurrent.LinkedBlockingQueue<ByteArray>()
+    @Volatile private var sink: java.io.OutputStream? = null
+    @Volatile private var running = false
+    private var recognizer: SpeechRecognizer? = null
+    private var readSide: android.os.ParcelFileDescriptor? = null
+    private var writer: Thread? = null
+    private var restarts = 0
+    private var ended = CompletableDeferred<Unit>()
 
+    /** Call on the main thread. */
     fun start() {
-        if (!available) { onError("This phone has no offline speech recogniser. Aks will use the offline speech pack instead."); return }
-        active = true; plain = false
-        listen()
+        running = true; restarts = 0; ended = CompletableDeferred(); queue.clear()
+        writer = Thread {
+            while (true) {
+                val b = try { queue.take() } catch (_: InterruptedException) { break }
+                if (b.isEmpty()) break
+                runCatching { sink?.write(b) } // a closed pipe just drops audio; the recording keeps it
+            }
+            runCatching { sink?.close() }
+        }.apply { name = "aks-recogniser-feed"; start() }
+        session()
     }
 
-    fun stop() { active = false; recognizer?.runCatching { stopListening(); destroy() }; recognizer = null }
+    /** Called from the recording thread with every buffer; never blocks it. */
+    fun feed(pcm: ShortArray, n: Int) {
+        if (!running) return
+        val b = ByteArray(n * 2)
+        for (i in 0 until n) { val v = pcm[i].toInt(); b[2 * i] = v.toByte(); b[2 * i + 1] = (v shr 8).toByte() }
+        queue.offer(b)
+    }
 
-    private fun listen() {
-        recognizer?.destroy()
+    /** Closes the audio so the recogniser can deliver its last words, waiting at most [timeoutMs]. */
+    suspend fun finish(timeoutMs: Long = 4_000) {
+        if (!running) return
+        running = false
+        queue.offer(ByteArray(0))
+        kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { ended.await() }
+        withContext(Dispatchers.Main) { teardown() }
+    }
+
+    fun cancel() { running = false; queue.offer(ByteArray(0)); main.post { teardown() }; ended.complete(Unit) }
+
+    private fun teardown() {
+        recognizer?.runCatching { cancel(); destroy() }; recognizer = null
+        runCatching { readSide?.close() }; readSide = null
+    }
+
+    private fun session() {
+        teardown()
+        val (read, write) = android.os.ParcelFileDescriptor.createPipe()
+        runCatching { sink?.close() }
+        sink = android.os.ParcelFileDescriptor.AutoCloseOutputStream(write)
+        readSide = read
         recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(context).apply {
             setRecognitionListener(object : RecognitionListener {
-                override fun onResults(results: Bundle?) {
-                    results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.takeIf(String::isNotBlank)?.let(onFinal)
-                    if (active) listen()
-                }
-                override fun onPartialResults(partial: Bundle?) {
-                    partial?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let(onPartial)
-                }
+                override fun onSegmentResults(segmentResults: Bundle) { first(segmentResults)?.let(onSegment) }
+                override fun onEndOfSegmentedSession() { if (running) again() else ended.complete(Unit) }
+                // Recognisers without segmented sessions answer once and stop: keep the text, start again.
+                override fun onResults(results: Bundle?) { results?.let(::first)?.let(onSegment); if (running) again() else ended.complete(Unit) }
+                override fun onPartialResults(partial: Bundle?) { partial?.let(::first)?.let(onPartial) }
                 override fun onError(error: Int) {
-                    when (error) {
-                        SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> if (active) listen()
-                        SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ->
-                            fail("The offline Hindi/English pack isn't installed in Android's speech settings. Use the offline speech pack instead.")
-                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> fail("Aks needs microphone permission.")
-                        else -> if (!plain && active) { plain = true; listen() }
-                            else fail("Your phone's speech recogniser stopped working.")
+                    when {
+                        !running -> ended.complete(Unit)
+                        error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> again()
+                        else -> { running = false; queue.offer(ByteArray(0)); ended.complete(Unit); teardown(); onFailed() }
                     }
                 }
                 override fun onReadyForSpeech(params: Bundle?) = Unit
@@ -89,18 +131,43 @@ class PhoneDictation(private val context: Context) {
             })
             startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, language)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
-                if (Build.VERSION.SDK_INT >= 34 && !plain) {
-                    putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH, RecognizerIntent.LANGUAGE_SWITCH_BALANCED)
-                    putStringArrayListExtra(RecognizerIntent.EXTRA_LANGUAGE_SWITCH_ALLOWED_LANGUAGES, arrayListOf("hi-IN", "en-IN"))
-                }
+                putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, read)
+                putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
+                putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, android.media.AudioFormat.ENCODING_PCM_16BIT)
+                putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, SAMPLE_RATE)
+                putExtra(RecognizerIntent.EXTRA_SEGMENTED_SESSION, RecognizerIntent.EXTRA_AUDIO_SOURCE)
             })
         }
     }
 
-    private fun fail(message: String) { stop(); onError(message) }
+    private fun again() {
+        if (!running) return
+        if (++restarts > 200) { running = false; onFailed(); return }
+        main.post { if (running) session() }
+    }
+
+    private fun first(b: Bundle) = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()?.takeIf(String::isNotEmpty)
+}
+
+/** Joins transcript pieces cleanly: drops words repeated across a chunk boundary, tidies spaces. */
+object Tidy {
+    fun join(a: String, b: String): String {
+        val left = a.trim(); var right = b.trim()
+        if (left.isEmpty()) return capital(right)
+        if (right.isEmpty()) return left
+        val lw = left.split(Regex("\\s+")); val rw = right.split(Regex("\\s+"))
+        for (k in minOf(4, lw.size, rw.size) downTo 1) {
+            if (lw.takeLast(k).map(::key) == rw.take(k).map(::key)) { right = rw.drop(k).joinToString(" "); break }
+        }
+        if (right.isEmpty()) return left
+        val endsSentence = left.last() in ".?!।"
+        return "$left ${if (endsSentence) capital(right) else right}"
+    }
+    private fun key(w: String) = w.lowercase().filter { it.isLetterOrDigit() || it.category == CharCategory.NON_SPACING_MARK || it.category == CharCategory.COMBINING_SPACING_MARK }
+    private fun capital(s: String) = s.replaceFirstChar { if (it in 'a'..'z') it.uppercaseChar() else it }
 }
 
 /**

@@ -144,8 +144,8 @@ fun TodayScreen(model: AksModel, host: Host, nav: Nav) {
             if (storage.audioBytes > 500L shl 20 || (storage.voiceOnly > 0 && storage.freeBytes < 1L shl 30)) {
                 Spacer(Modifier.height(24.dp))
                 Notice(
-                    "Voice notes use ${AksModel.formatBytes(storage.audioBytes)}. Turning them into text frees most of that.",
-                    "Review", onAction = { nav.go(Route.Storage) },
+                    "Recordings use ${AksModel.formatBytes(storage.audioBytes)}. Turn them into text to free most of it.",
+                    "Free up space", onAction = { nav.go(Route.Storage) },
                 )
             }
             if (entries.isNotEmpty()) {
@@ -182,11 +182,23 @@ private enum class Mode(val label: String, val hint: String, val icon: androidx.
 private fun CaptureDock(model: AksModel, host: Host, nav: Nav) {
     val c = MaterialTheme.colorScheme
     var mode by remember { mutableStateOf(runCatching { Mode.valueOf(model.prefs.getString(PREF_MODE, "Voice")!!) }.getOrDefault(Mode.Voice)) }
+    var needPack by remember { mutableStateOf(false) }
+    val download by model.engineProgress.collectAsState()
+    fun voice() = host.withMicrophone { model.startVoiceNote(); if (model.capture.value != null) nav.go(Route.Capture) }
     fun go() = when (mode) {
-        Mode.Voice -> host.withMicrophone { model.startVoiceNote(); if (model.capture.value != null) nav.go(Route.Capture) }
-        Mode.Speak -> host.withMicrophone { model.startSpeakToText(); if (model.capture.value != null) nav.go(Route.Capture) }
+        Mode.Voice -> voice()
+        Mode.Speak -> if (!model.canSpeakToText) needPack = true
+            else host.withMicrophone { model.startSpeakToText(); if (model.capture.value != null) nav.go(Route.Capture) }
         Mode.Write -> nav.go(Route.Open("new", Entry()))
     }
+    if (needPack) androidx.compose.material3.AlertDialog(
+        onDismissRequest = { needPack = false },
+        title = { Text("One download, then it works offline") },
+        text = { Text(if (download != null) "Downloading the speech pack… ${(download!! * 100).toInt()}%. You can keep using Aks meanwhile."
+            else "Your phone doesn't have its own offline speech-to-text, so Aks needs its speech pack (29.5 MB) to type what you say. It downloads once; after that, nothing goes online.") },
+        confirmButton = { TextButton(enabled = download == null, onClick = { model.installEngine(); needPack = false }) { Text("Download now") } },
+        dismissButton = { TextButton(onClick = { needPack = false; voice() }) { Text("Record a voice note instead") } },
+    )
     Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Mode.entries.forEach { m -> Pick(selected = mode == m, onClick = { mode = m; model.prefs.edit().putString(PREF_MODE, m.name).apply() }, label = m.label) }
