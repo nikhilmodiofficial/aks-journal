@@ -57,17 +57,17 @@ object DocumentExports {
     fun writePdf(entries: JSONArray, output: OutputStream) {
         val document = PdfDocument()
         val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.rgb(28, 27, 25)
+            color = android.graphics.Color.rgb(22, 26, 24)
             textSize = 11.5f
             typeface = Typeface.create("sans-serif", Typeface.NORMAL)
         }
         val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.rgb(28, 27, 25)
+            color = android.graphics.Color.rgb(22, 26, 24)
             textSize = 19f
             typeface = Typeface.create("serif", Typeface.NORMAL)
         }
         val metaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.rgb(94, 90, 83)
+            color = android.graphics.Color.rgb(86, 94, 89)
             textSize = 8.5f
             typeface = Typeface.create("sans-serif", Typeface.NORMAL)
         }
@@ -84,7 +84,7 @@ object DocumentExports {
             return document.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create())
         }
         fun drawPageChrome(page: PdfDocument.Page) {
-            page.canvas.drawColor(android.graphics.Color.rgb(250, 248, 243))
+            page.canvas.drawColor(android.graphics.Color.rgb(246, 247, 245))
             page.canvas.drawText("AKS", left, 38f, headerPaint)
             page.canvas.drawText("Personal journal export", left + 58f, 37f, metaPaint)
             page.canvas.drawLine(left, 51f, pageWidth - left, 51f, metaPaint)
@@ -187,10 +187,10 @@ object DocumentExports {
             zip.putNextEntry(ZipEntry("word/styles.xml"))
             zip.write(("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
                 <w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-                  <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:rPr><w:rFonts w:ascii="Aptos" w:hAnsi="Aptos"/><w:sz w:val="22"/><w:color w:val="1C1B19"/></w:rPr><w:pPr><w:spacing w:after="160" w:line="300" w:lineRule="auto"/></w:pPr></w:style>
-                  <w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:rPr><w:rFonts w:ascii="Georgia" w:hAnsi="Georgia"/><w:b/><w:sz w:val="40"/><w:color w:val="1C1B19"/></w:rPr><w:pPr><w:spacing w:after="180"/></w:pPr></w:style>
-                  <w:style w:type="paragraph" w:styleId="Subtitle"><w:name w:val="Subtitle"/><w:basedOn w:val="Normal"/><w:rPr><w:sz w:val="18"/><w:color w:val="5E5A53"/></w:rPr></w:style>
-                  <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:rPr><w:rFonts w:ascii="Georgia" w:hAnsi="Georgia"/><w:b/><w:sz w:val="30"/><w:color w:val="1C1B19"/></w:rPr><w:pPr><w:spacing w:before="260" w:after="100"/></w:pPr></w:style>
+                  <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:rPr><w:rFonts w:ascii="Aptos" w:hAnsi="Aptos"/><w:sz w:val="22"/><w:color w:val="161A18"/></w:rPr><w:pPr><w:spacing w:after="160" w:line="300" w:lineRule="auto"/></w:pPr></w:style>
+                  <w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:rPr><w:rFonts w:ascii="Georgia" w:hAnsi="Georgia"/><w:b/><w:sz w:val="40"/><w:color w:val="161A18"/></w:rPr><w:pPr><w:spacing w:after="180"/></w:pPr></w:style>
+                  <w:style w:type="paragraph" w:styleId="Subtitle"><w:name w:val="Subtitle"/><w:basedOn w:val="Normal"/><w:rPr><w:sz w:val="18"/><w:color w:val="565E59"/></w:rPr></w:style>
+                  <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:rPr><w:rFonts w:ascii="Georgia" w:hAnsi="Georgia"/><w:b/><w:sz w:val="30"/><w:color w:val="161A18"/></w:rPr><w:pPr><w:spacing w:before="260" w:after="100"/></w:pPr></w:style>
                 </w:styles>""").trimIndent().toByteArray(Charsets.UTF_8))
             zip.closeEntry()
             zip.putNextEntry(ZipEntry("word/_rels/document.xml.rels"))

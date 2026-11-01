@@ -31,12 +31,12 @@ def lum(h):
 def ratio(a, b):
     a, b = lum(a), lum(b)
     return (max(a, b) + .05) / (min(a, b) + .05)
-for fg, bg in [("1C1B19", "F4F1EA"), ("5E5A53", "F4F1EA"), ("5E5A53", "FAF8F3"), ("FAF8F3", "6E2B25"),
-               ("ECE8DF", "121211"), ("A39E94", "121211"), ("A39E94", "1B1A18"), ("121211", "C4786C")]:
+for fg, bg in [("161A18", "EEF0ED"), ("565E59", "EEF0ED"), ("565E59", "F6F7F5"), ("F6F7F5", "34443D"),
+               ("E6E8E4", "121514"), ("9CA39E", "121514"), ("9CA39E", "1A1E1C"), ("121514", "C5CCC7")]:
     need(ratio(fg, bg) >= 4.5, f"Contrast {fg} on {bg} is {ratio(fg, bg):.2f}:1 (< 4.5)")
 
 theme = (src / "java/app/aks/journal/ui/Theme.kt").read_text()
-for colour in ("F4F1EA", "1C1B19", "5E5A53", "6E2B25", "121211", "ECE8DF", "A39E94", "C4786C"):
+for colour in ("EEF0ED", "161A18", "565E59", "34443D", "121514", "E6E8E4", "9CA39E", "C5CCC7"):
     need(colour in theme, f"Theme no longer uses checked colour #{colour}; update scripts/check.py with the new pair.")
 
 if problems:

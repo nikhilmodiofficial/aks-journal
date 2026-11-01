@@ -19,30 +19,35 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.aks.journal.R
 
-/** "Ink and Bone": paper, ink, one oxblood accent. Every text pair is >= 4.5:1. */
+/**
+ * "Bidri": named after the Bidar craft of silver inlaid in blackened metal. Aks means
+ * reflection, so the palette is metal and mirror: green-tinted black, zinc paper, and
+ * silver (dark) or deep patina (light) as the single accent. No cream, no red record button.
+ * Every text pair is checked to be >= 4.5:1 by scripts/check.py.
+ */
 private val Light = lightColorScheme(
-    background = Color(0xFFF4F1EA), onBackground = Color(0xFF1C1B19),
-    surface = Color(0xFFF4F1EA), onSurface = Color(0xFF1C1B19),
-    surfaceVariant = Color(0xFFFAF8F3), onSurfaceVariant = Color(0xFF5E5A53),
-    surfaceContainer = Color(0xFFFAF8F3), surfaceContainerHigh = Color(0xFFEFEBE3),
-    surfaceContainerHighest = Color(0xFFE9E4DA), surfaceContainerLow = Color(0xFFF7F4EE),
-    primary = Color(0xFF1C1B19), onPrimary = Color(0xFFFAF8F3),
-    secondaryContainer = Color(0xFFE9E4DA), onSecondaryContainer = Color(0xFF1C1B19),
-    tertiary = Color(0xFF6E2B25), onTertiary = Color(0xFFFAF8F3),
-    outline = Color(0xFF8C867C), outlineVariant = Color(0xFFE2DDD3),
-    error = Color(0xFF8E2A20), onError = Color(0xFFFAF8F3),
+    background = Color(0xFFEEF0ED), onBackground = Color(0xFF161A18),
+    surface = Color(0xFFEEF0ED), onSurface = Color(0xFF161A18),
+    surfaceVariant = Color(0xFFF6F7F5), onSurfaceVariant = Color(0xFF565E59),
+    surfaceContainer = Color(0xFFF6F7F5), surfaceContainerHigh = Color(0xFFE6E9E5),
+    surfaceContainerHighest = Color(0xFFDEE2DD), surfaceContainerLow = Color(0xFFF2F4F1),
+    primary = Color(0xFF161A18), onPrimary = Color(0xFFF6F7F5),
+    secondaryContainer = Color(0xFFDEE2DD), onSecondaryContainer = Color(0xFF161A18),
+    tertiary = Color(0xFF34443D), onTertiary = Color(0xFFF6F7F5),
+    outline = Color(0xFF858C87), outlineVariant = Color(0xFFD6DBD6),
+    error = Color(0xFF8C2F27), onError = Color(0xFFF6F7F5),
 )
 private val Dark = darkColorScheme(
-    background = Color(0xFF121211), onBackground = Color(0xFFECE8DF),
-    surface = Color(0xFF121211), onSurface = Color(0xFFECE8DF),
-    surfaceVariant = Color(0xFF1B1A18), onSurfaceVariant = Color(0xFFA39E94),
-    surfaceContainer = Color(0xFF1B1A18), surfaceContainerHigh = Color(0xFF242320),
-    surfaceContainerHighest = Color(0xFF2C2A27), surfaceContainerLow = Color(0xFF171615),
-    primary = Color(0xFFECE8DF), onPrimary = Color(0xFF121211),
-    secondaryContainer = Color(0xFF2C2A27), onSecondaryContainer = Color(0xFFECE8DF),
-    tertiary = Color(0xFFC4786C), onTertiary = Color(0xFF121211),
-    outline = Color(0xFF6F6A61), outlineVariant = Color(0xFF2E2C29),
-    error = Color(0xFFE39A8E), onError = Color(0xFF121211),
+    background = Color(0xFF121514), onBackground = Color(0xFFE6E8E4),
+    surface = Color(0xFF121514), onSurface = Color(0xFFE6E8E4),
+    surfaceVariant = Color(0xFF1A1E1C), onSurfaceVariant = Color(0xFF9CA39E),
+    surfaceContainer = Color(0xFF1A1E1C), surfaceContainerHigh = Color(0xFF222725),
+    surfaceContainerHighest = Color(0xFF2A302D), surfaceContainerLow = Color(0xFF161917),
+    primary = Color(0xFFE6E8E4), onPrimary = Color(0xFF121514),
+    secondaryContainer = Color(0xFF2A302D), onSecondaryContainer = Color(0xFFE6E8E4),
+    tertiary = Color(0xFFC5CCC7), onTertiary = Color(0xFF121514),
+    outline = Color(0xFF59605C), outlineVariant = Color(0xFF2C322F),
+    error = Color(0xFFE59A8F), onError = Color(0xFF121514),
 )
 
 @OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
