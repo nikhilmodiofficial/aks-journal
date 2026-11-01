@@ -32,10 +32,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -97,7 +93,7 @@ fun AksApp(model: AksModel, host: Host, nav: Nav, onExit: () -> Unit) {
     val tabs = listOf(Route.Today, Route.Journal, Route.Ask)
     Scaffold(
         snackbarHost = { SnackbarHost(snack) },
-        bottomBar = { if (top in tabs) TabBar(top) { nav.tab(it) } },
+        bottomBar = { if (top in tabs) AksTabs(TABS, top) { nav.tab(it) } },
         containerColor = MaterialTheme.colorScheme.background,
     ) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
@@ -116,19 +112,8 @@ fun AksApp(model: AksModel, host: Host, nav: Nav, onExit: () -> Unit) {
     }
 }
 
-@Composable
-private fun TabBar(current: Route, onPick: (Route) -> Unit) {
-    NavigationBar(containerColor = MaterialTheme.colorScheme.background, tonalElevation = 0.dp) {
-        listOf(Triple(Route.Today, "Today", Icons.Outlined.Home), Triple(Route.Journal, "Journal", Icons.Outlined.CalendarMonth),
-            Triple(Route.Ask, "Ask", Icons.Outlined.Search)).forEach { (route, label, icon) ->
-            NavigationBarItem(
-                selected = current == route, onClick = { onPick(route) },
-                icon = { Icon(icon, contentDescription = null) }, label = { Text(label) },
-                colors = NavigationBarItemDefaults.colors(indicatorColor = MaterialTheme.colorScheme.secondaryContainer),
-            )
-        }
-    }
-}
+private val TABS = listOf(Triple(Route.Today, "Today", Icons.Outlined.Home), Triple(Route.Journal, "Journal", Icons.Outlined.CalendarMonth),
+    Triple(Route.Ask, "Ask", Icons.Outlined.Search))
 
 @Composable
 fun TodayScreen(model: AksModel, host: Host, nav: Nav) {
@@ -145,6 +130,8 @@ fun TodayScreen(model: AksModel, host: Host, nav: Nav) {
         Text(DateFormat.getDateInstance(DateFormat.FULL).format(Date()), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(6.dp))
         Text(greeting(now.get(Calendar.HOUR_OF_DAY)), style = MaterialTheme.typography.displaySmall)
+        Spacer(Modifier.height(10.dp))
+        PrivacyLine(locked = remember { model.prefs.getBoolean(PREF_LOCK, false) })
         Spacer(Modifier.height(40.dp))
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             Surface(
@@ -156,11 +143,11 @@ fun TodayScreen(model: AksModel, host: Host, nav: Nav) {
             Text("Saved as audio. Turn it into text any time.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(24.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedButton(onClick = { nav.go(Route.Open("new", Entry())) }) {
-                    Icon(Icons.Outlined.Edit, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Write")
+                QuietButton(onClick = { nav.go(Route.Open("new", Entry())) }) {
+                    Icon(Icons.Outlined.Edit, null, Modifier.size(18.dp)); Text("Write")
                 }
-                OutlinedButton(onClick = { host.withMicrophone { model.startSpeakToText(); if (model.capture.value != null) nav.go(Route.Capture) } }) {
-                    Icon(Icons.Outlined.RecordVoiceOver, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Speak to text")
+                QuietButton(onClick = { host.withMicrophone { model.startSpeakToText(); if (model.capture.value != null) nav.go(Route.Capture) } }) {
+                    Icon(Icons.Outlined.RecordVoiceOver, null, Modifier.size(18.dp)); Text("Speak to text")
                 }
             }
         }

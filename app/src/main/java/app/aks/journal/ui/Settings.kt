@@ -23,13 +23,11 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -129,7 +127,7 @@ fun SettingsScreen(model: AksModel, host: Host, nav: Nav) {
                 Text("Export every entry as a document. Android asks where to save it.", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 8.dp)) {
                     listOf("pdf" to "PDF", "docx" to "Word", "txt" to "Text").forEach { (f, label) ->
-                        OutlinedButton(onClick = { host.saveFile("Aks-Journal-${stamp()}.$f", MIME.getValue(f), model.exportWriter(null, f)) }) { Text(label) }
+                        QuietButton(onClick = { host.saveFile("Aks-Journal-${stamp()}.$f", MIME.getValue(f), model.exportWriter(null, f)) }) { Text(label) }
                     }
                 }
                 Line("Encrypted backup", "Everything, including recordings, locked with a password you choose. Use it to move to a new phone.") {
@@ -144,9 +142,9 @@ fun SettingsScreen(model: AksModel, host: Host, nav: Nav) {
                 Line("App lock", "Ask for fingerprint or screen lock when Aks opens.") {
                     Toggle(lock) { want -> host.setAppLock(want) { ok -> lock = ok && want; p.edit().putBoolean(PREF_LOCK, lock).apply() } }
                 }
-                if (lock) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (lock) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(0 to "Lock at once", 30 to "After 30 s", 300 to "After 5 min").forEach { (s, label) ->
-                        FilterChip(selected = lockAfter == s, onClick = { lockAfter = s; p.edit().putInt(PREF_LOCK_AFTER, s).apply() }, label = { Text(label) })
+                        Pick(selected = lockAfter == s, onClick = { lockAfter = s; p.edit().putInt(PREF_LOCK_AFTER, s).apply() }, label = label)
                     }
                 }
                 Line("Hide from screenshots and recent apps", "On by default.") {
@@ -199,14 +197,14 @@ private fun ReminderGroup(model: AksModel, host: Host) {
             Toggle(on) { on = it; apply() }
         }
         if (on) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("daily" to "Daily", "weekly" to "Weekly", "biweekly" to "Every 2 weeks").forEach { (f, label) ->
-                    FilterChip(selected = freq == f, onClick = { freq = f; apply() }, label = { Text(label) })
+                    Pick(selected = freq == f, onClick = { freq = f; apply() }, label = label)
                 }
             }
-            if (freq != "daily") FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (freq != "daily") FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 val names = DateFormatSymbols().shortWeekdays
-                (Calendar.SUNDAY..Calendar.SATURDAY).forEach { d -> FilterChip(selected = weekday == d, onClick = { weekday = d; apply() }, label = { Text(names[d]) }) }
+                (Calendar.SUNDAY..Calendar.SATURDAY).forEach { d -> Pick(selected = weekday == d, onClick = { weekday = d; apply() }, label = names[d]) }
             }
             Line("Time", "%02d:%02d".format(hour, minute)) {
                 TextButton(onClick = { TimePickerDialog(ctx, { _, h, m -> hour = h; minute = m; apply() }, hour, minute, true).show() }) { Text("Change") }

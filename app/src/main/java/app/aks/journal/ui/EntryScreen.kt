@@ -28,8 +28,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -125,10 +123,10 @@ fun EntryScreen(model: AksModel, host: Host, nav: Nav, route: Route.Open) {
             Bare(body, { body = it }, if (base.hasAudio) "Add a note to this recording" else "Write freely. It saves itself.", MaterialTheme.typography.bodyLarge, minLines = 8)
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 12.dp))
             Text("Mood", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(8.dp))
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 MOODS.forEachIndexed { i, name ->
-                    FilterChip(selected = mood == i + 1, onClick = { mood = if (mood == i + 1) 0 else i + 1 }, label = { Text(name) },
-                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer))
+                    Pick(selected = mood == i + 1, onClick = { mood = if (mood == i + 1) 0 else i + 1 }, label = name)
                 }
             }
             Spacer(Modifier.height(20.dp))

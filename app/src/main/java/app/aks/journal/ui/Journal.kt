@@ -24,7 +24,6 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -177,8 +176,8 @@ fun AskScreen(model: AksModel, nav: Nav) {
             Text("Find what you wrote by a word, a name, or a time. Answers are your own entries; nothing is made up.",
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp, bottom = 16.dp))
             SearchField(query, { query = it }, "e.g. kaam, last week, March")
-            if (query.isBlank()) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 12.dp)) {
-                listOf("Last week", "Last month", "Kal", "Work", "Family", "Pichhle mahine").forEach { s -> AssistChip(onClick = { query = s }, label = { Text(s) }) }
+            if (query.isBlank()) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 14.dp)) {
+                listOf("Last week", "Last month", "Kal", "Work", "Family", "Pichhle mahine").forEach { s -> Pick(selected = false, onClick = { query = s }, label = s) }
             }
         }
         if (query.isNotBlank()) item {
