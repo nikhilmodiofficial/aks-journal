@@ -82,8 +82,8 @@ private val AksType = Typography().run {
 }
 
 @Composable
-fun AksTheme(content: @Composable () -> Unit) {
-    val scheme: ColorScheme = if (isSystemInDarkTheme()) Dark else Light
+fun AksTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
+    val scheme: ColorScheme = if (dark) Dark else Light
     MaterialTheme(
         colorScheme = scheme,
         typography = AksType,

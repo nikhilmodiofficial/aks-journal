@@ -87,11 +87,11 @@ fun CaptureScreen(model: AksModel, nav: Nav) {
         Spacer(Modifier.height(24.dp))
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (voice) {
-                Text("Your voice is being saved on this phone as you speak. You can turn it into text later from the entry.",
+                Text("Recording. Speak naturally; tap the button below when you're done. You can turn this into text later.",
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
                 val words = listOf(current.text, current.partial).filter { it.isNotBlank() }.joinToString(" ")
-                Text(words.ifBlank { "Start speaking. Words appear here as they are recognised." },
+                Text(words.ifBlank { "Start talking. Your words appear here as Aks hears them." },
                     style = MaterialTheme.typography.bodyLarge,
                     color = if (words.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.verticalScroll(rememberScrollState()))
@@ -112,9 +112,9 @@ fun CaptureScreen(model: AksModel, nav: Nav) {
     }
     if (confirmDiscard) AlertDialog(
         onDismissRequest = { confirmDiscard = false },
-        title = { Text("Discard this recording?") },
-        text = { Text("Nothing from this recording will be kept.") },
-        confirmButton = { TextButton(onClick = { confirmDiscard = false; model.discardCapture() }) { Text("Discard", color = MaterialTheme.colorScheme.error) } },
+        title = { Text("Throw this away?") },
+        text = { Text("Nothing you just recorded will be saved.") },
+        confirmButton = { TextButton(onClick = { confirmDiscard = false; model.discardCapture() }) { Text("Throw away", color = MaterialTheme.colorScheme.error) } },
         dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("Keep recording") } },
     )
 }

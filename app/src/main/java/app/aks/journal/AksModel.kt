@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.StatFs
 import android.speech.tts.TextToSpeech
 import app.aks.journal.ui.Nav
+import app.aks.journal.ui.PREF_THEME
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
@@ -72,6 +73,16 @@ class AksModel(app: Application) : AndroidViewModel(app) {
         get() = _engineInstalled.value
         private set(v) { _engineInstalled.value = v }
     var dictationAvailable = false; private set
+    /** "system" | "light" | "dark" */
+    private val _theme = MutableStateFlow(prefs.getString(PREF_THEME, "system") ?: "system")
+    val themeMode: StateFlow<String> = _theme.asStateFlow()
+    fun setTheme(mode: String) { prefs.edit().putString(PREF_THEME, mode).apply(); _theme.value = mode }
+
+    /** The first-run tour; also reachable from Settings › Help. */
+    private val _tour = MutableStateFlow(!prefs.getBoolean("tour_done", false))
+    val tour: StateFlow<Boolean> = _tour.asStateFlow()
+    fun showTour(show: Boolean) { if (!show) prefs.edit().putBoolean("tour_done", true).apply(); _tour.value = show }
+
     /** A file picker's pending work, held here so it survives the activity being recreated. */
     var pendingWrite: ((OutputStream) -> Unit)? = null
     var pendingPick: ((Uri) -> Unit)? = null
@@ -200,12 +211,24 @@ class AksModel(app: Application) : AndroidViewModel(app) {
             _capture.value = Capture(CaptureMode.SpeakToText, engine = "Phone's offline recogniser")
             dictation.onPartial = { p -> _capture.update { it?.copy(partial = p) } }
             dictation.onFinal = { t -> _capture.update { it?.copy(text = join(it.text, t), partial = "") } }
-            dictation.onError = { msg -> say(msg); if (engineInstalled) switchToShrutiCapture() }
+            // If the phone's recogniser fails, never leave you talking to nothing: switch to the
+            // offline speech pack if it's installed, otherwise keep recording your voice.
+            dictation.onError = { msg ->
+                if (engineInstalled) { say("$msg Switching to the offline speech pack."); switchToShrutiCapture() }
+                else { say("$msg Your voice is being recorded instead; turn it into text later."); switchToRecordingOnly() }
+            }
             dictation.start()
             RecordingService.start(ctx)
         } else if (engineInstalled) {
             switchToShrutiCapture()
         } else say("Speak-to-text needs the offline speech pack on this phone. Install it in Settings, or save a voice note now and convert it later.")
+    }
+
+    private fun switchToRecordingOnly() {
+        dictation.stop()
+        runCatching { recorder = Recorder(ctx.cacheDir).also { it.start() } }
+            .onFailure { say(it.message ?: "Could not start the microphone."); _capture.value = null; RecordingService.stop(ctx); return }
+        _capture.update { (it ?: Capture(CaptureMode.SpeakToText)).copy(engine = "Recording your voice. Turn it into text later.") }
     }
 
     private fun switchToShrutiCapture() {

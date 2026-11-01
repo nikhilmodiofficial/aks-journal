@@ -55,6 +55,7 @@ import java.util.Date
 const val PREF_LOCK = "app_lock_enabled"
 const val PREF_LOCK_AFTER = "lock_after_seconds"
 const val PREF_SECURE = "screen_protection_enabled"
+const val PREF_THEME = "theme" // "system" | "light" | "dark"
 
 @Composable
 fun SubHeader(title: String, nav: Nav) {
@@ -103,41 +104,52 @@ fun SettingsScreen(model: AksModel, host: Host, nav: Nav) {
     var restoreUri by remember { mutableStateOf<android.net.Uri?>(null) }
     var deleteAll by remember { mutableStateOf(false) }
     var removePack by remember { mutableStateOf(false) }
+    var exportOpen by remember { mutableStateOf(false) }
+    val theme by model.themeMode.collectAsState()
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
         SubHeader("Settings", nav)
         Column(Modifier.padding(horizontal = 8.dp)) {
+            Group("Appearance") {
+                Line("Theme", "System follows your phone's light or dark setting.")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("system" to "System", "light" to "Light", "dark" to "Dark").forEach { (k, label) ->
+                        Pick(selected = theme == k, onClick = { model.setTheme(k) }, label = label)
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
             Group("Speech") {
-                Line("Phone's offline recogniser", if (model.dictationAvailable) "Available. Used for speak-to-text." else "Not offered by this phone. Aks uses the speech pack instead.")
+                Line("Live speech-to-text", if (model.dictationAvailable) "Uses your phone's own offline recogniser when you choose Speak to text." else "Your phone doesn't offer an offline recogniser. Aks uses its speech pack instead.")
                 Line("Offline speech pack", when {
                     download != null -> "Downloading… ${(download!! * 100).toInt()}%"
-                    engineReady -> "Installed (Shruti, 29.5 MB). Converts voice notes to text; Hindi, English and Hinglish."
-                    else -> "Needed to convert voice notes to text. 29.5 MB, downloaded once, then fully offline."
+                    engineReady -> "Installed. Turns saved voice notes into text in Hindi, English and Hinglish, without internet."
+                    else -> "Turns saved voice notes into text without internet. One 29.5 MB download."
                 }) {
-                    if (download == null) TextButton(onClick = { if (engineReady) removePack = true else model.installEngine() }) { Text(if (engineReady) "Remove" else "Install") }
+                    if (download == null) TextButton(onClick = { if (engineReady) removePack = true else model.installEngine() }) { Text(if (engineReady) "Remove" else "Download") }
                 }
                 download?.let { LinearProgressIndicator(progress = { it }, modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.tertiary) }
             }
             Group("Storage") {
-                Line("Voice notes use ${AksModel.formatBytes(storage.audioBytes)}", "${AksModel.formatBytes(storage.freeBytes)} free on this phone") {
-                    TextButton(onClick = { nav.go(Route.Storage) }) { Text("Manage") }
+                Line("Recordings use ${AksModel.formatBytes(storage.audioBytes)}", "${AksModel.formatBytes(storage.freeBytes)} free on this phone. Turn recordings into text to free space.") {
+                    TextButton(onClick = { nav.go(Route.Storage) }) { Text("Free up space") }
                 }
             }
             Group("Export and backup") {
-                Text("Export every entry as a document. Android asks where to save it.", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 8.dp)) {
-                    listOf("pdf" to "PDF", "docx" to "Word", "txt" to "Text").forEach { (f, label) ->
-                        QuietButton(onClick = { host.saveFile("Aks-Journal-${stamp()}.$f", MIME.getValue(f), model.exportWriter(null, f)) }) { Text(label) }
-                    }
+                Line("Export as a document", "Choose which entries, then PDF, Word or text. To read or share; not for restoring.") {
+                    TextButton(onClick = { exportOpen = true }) { Text("Export") }
                 }
-                Line("Encrypted backup", "Everything, including recordings, locked with a password you choose. Use it to move to a new phone.") {
+                Line("Encrypted backup", "Everything, with recordings, locked with a password. The only way to move Aks to a new phone.") {
                     TextButton(onClick = { password = "backup" }) { Text("Create") }
                 }
-                Line("Restore a backup", "Works with backups from this and the earlier version of Aks.") {
+                Line("Restore a backup", "Bring back entries from a backup file. Works with backups from the earlier version too.") {
                     TextButton(onClick = { host.pickBackup { restoreUri = it; password = "restore" } }) { Text("Restore") }
                 }
             }
             ReminderGroup(model, host)
+            Group("Help") {
+                Line("How Aks works", "The short tour you saw on first launch.") { TextButton(onClick = { model.showTour(true) }) { Text("Show") } }
+            }
             Group("Privacy") {
                 Line("App lock", "Ask for fingerprint or screen lock when Aks opens.") {
                     Toggle(lock) { want -> host.setAppLock(want) { ok -> lock = ok && want; p.edit().putBoolean(PREF_LOCK, lock).apply() } }
@@ -172,7 +184,65 @@ fun SettingsScreen(model: AksModel, host: Host, nav: Nav) {
     }
     if (removePack) Confirm("Remove the speech pack?", "Voice notes stay. Converting them to text will need the 29.5 MB download again.", "Remove",
         onYes = { removePack = false; model.removeEngine() }, onNo = { removePack = false })
+    if (exportOpen) ExportJournalDialog(model, onDismiss = { exportOpen = false }) { list, f ->
+        exportOpen = false
+        host.saveFile("Aks-Journal-${stamp()}.$f", MIME.getValue(f), model.exportWriter(list, f))
+    }
     if (deleteAll) DeleteAllDialog(onDismiss = { deleteAll = false }) { deleteAll = false; model.deleteEverything() }
+}
+
+/** Choose which entries to export, then the format. Exports are for reading and sharing; backups are for restoring. */
+@Composable
+private fun ExportJournalDialog(model: AksModel, onDismiss: () -> Unit, onExport: (List<app.aks.journal.Entry>, String) -> Unit) {
+    val ctx = LocalContext.current
+    val entries by model.entries.collectAsState()
+    var scope by remember { mutableStateOf("all") }
+    var format by remember { mutableStateOf("pdf") }
+    val day = 86_400_000L
+    val today = remember { Calendar.getInstance().apply { set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0) }.timeInMillis }
+    var from by remember { mutableStateOf(today - 30 * day) }
+    var to by remember { mutableStateOf(today) }
+    val yearStart = remember { Calendar.getInstance().apply { timeInMillis = today; set(Calendar.DAY_OF_YEAR, 1) }.timeInMillis }
+    val range = when (scope) {
+        "7" -> (today - 6 * day) until (today + day)
+        "30" -> (today - 29 * day) until (today + day)
+        "year" -> yearStart until (today + day)
+        "custom" -> from until (to + day)
+        else -> Long.MIN_VALUE until Long.MAX_VALUE
+    }
+    val chosen = entries.filter { it.createdAt in range }.sortedBy { it.createdAt }
+    fun pick(start: Long, set: (Long) -> Unit) {
+        val c = Calendar.getInstance().apply { timeInMillis = start }
+        android.app.DatePickerDialog(ctx, { _, y, m, d -> set(Calendar.getInstance().apply { clear(); set(y, m, d) }.timeInMillis) },
+            c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH)).show()
+    }
+    val fmt = DateFormat.getDateInstance(DateFormat.MEDIUM)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Export entries") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Which entries?", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("all" to "All", "7" to "Last 7 days", "30" to "Last 30 days", "year" to "This year", "custom" to "Pick dates").forEach { (k, label) ->
+                        Pick(selected = scope == k, onClick = { scope = k }, label = label)
+                    }
+                }
+                if (scope == "custom") Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    QuietButton(onClick = { pick(from) { from = minOf(it, to) } }) { Text("From ${fmt.format(Date(from))}") }
+                    QuietButton(onClick = { pick(to) { to = maxOf(it, from) } }) { Text("To ${fmt.format(Date(to))}") }
+                }
+                Text("Format", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("pdf" to "PDF", "docx" to "Word", "txt" to "Text").forEach { (k, label) -> Pick(selected = format == k, onClick = { format = k }, label = label) }
+                }
+                Text(if (chosen.isEmpty()) "No entries in this range." else "${chosen.size} ${if (chosen.size == 1) "entry" else "entries"}. The file is not encrypted.",
+                    style = MaterialTheme.typography.bodyMedium)
+            }
+        },
+        confirmButton = { TextButton(enabled = chosen.isNotEmpty(), onClick = { onExport(chosen, format) }) { Text("Export") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 private fun stamp() = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(Date())
@@ -192,8 +262,8 @@ private fun ReminderGroup(model: AksModel, host: Host) {
         next = ReminderScheduler.reminderJson(ctx).optLong("nextAt")
         if (on) host.askNotifications()
     }
-    Group("Export reminder") {
-        Line("Remind me to save a copy", if (on && next > 0) "Next: ${DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(next))}" else "Off. Nothing is ever exported without your tap.") {
+    Group("Backup reminder") {
+        Line("Remind me to back up", if (on && next > 0) "Next reminder: ${DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(next))}" else "Off. A gentle nudge to save a copy; nothing is ever exported by itself.") {
             Toggle(on) { on = it; apply() }
         }
         if (on) {
@@ -327,7 +397,7 @@ fun PrivacyScreen(nav: Nav) {
                 "Exports and backups" to "Exports are ordinary files saved where you choose; they are not encrypted. Backups are encrypted with your password (AES-256-GCM, PBKDF2 with 600,000 rounds). Aks cannot recover a forgotten password.",
                 "Deleting" to "You can delete one entry, one recording, or everything. Deleted data cannot be recovered unless you have a backup. Android's own cloud backup is switched off for Aks.",
                 "Not applicable" to "Aks has no website, cookies, payments, subscriptions, refunds, emails or user accounts, so policies for those do not apply. It is a personal tool and does not knowingly collect anyone's data, including children's.",
-                "Open-source parts" to "Newsreader typeface (SIL Open Font License). Shruti speech model and engine by Udgam Labs (Apache 2.0). SQLCipher (BSD-style licence).",
+                "Open-source parts" to "Newsreader and IBM Plex Sans typefaces (SIL Open Font License). Shruti speech model and engine by Udgam Labs (Apache 2.0). SQLCipher (BSD-style licence).",
                 "Terms" to "Aks is provided as is, without warranty. Keep a backup of anything you can't afford to lose.",
             ).forEach { (h, t) ->
                 Text(h, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 20.dp, bottom = 4.dp))

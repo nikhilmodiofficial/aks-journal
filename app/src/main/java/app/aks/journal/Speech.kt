@@ -43,6 +43,8 @@ import java.util.concurrent.ConcurrentHashMap
 class PhoneDictation(private val context: Context) {
     private var recognizer: SpeechRecognizer? = null
     private var active = false
+    /** After one failure we retry with the plainest request (no language switching), which more recognisers accept. */
+    private var plain = false
     var onPartial: (String) -> Unit = {}
     var onFinal: (String) -> Unit = {}
     var onError: (String) -> Unit = {}
@@ -51,7 +53,7 @@ class PhoneDictation(private val context: Context) {
 
     fun start() {
         if (!available) { onError("This phone has no offline speech recogniser. Aks will use the offline speech pack instead."); return }
-        active = true
+        active = true; plain = false
         listen()
     }
 
@@ -74,7 +76,8 @@ class PhoneDictation(private val context: Context) {
                         SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ->
                             fail("The offline Hindi/English pack isn't installed in Android's speech settings. Use the offline speech pack instead.")
                         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> fail("Aks needs microphone permission.")
-                        else -> fail("The phone's recogniser stopped (code $error).")
+                        else -> if (!plain && active) { plain = true; listen() }
+                            else fail("Your phone's speech recogniser stopped working.")
                     }
                 }
                 override fun onReadyForSpeech(params: Bundle?) = Unit
@@ -89,7 +92,7 @@ class PhoneDictation(private val context: Context) {
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
-                if (Build.VERSION.SDK_INT >= 34) {
+                if (Build.VERSION.SDK_INT >= 34 && !plain) {
                     putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH, RecognizerIntent.LANGUAGE_SWITCH_BALANCED)
                     putStringArrayListExtra(RecognizerIntent.EXTRA_LANGUAGE_SWITCH_ALLOWED_LANGUAGES, arrayListOf("hi-IN", "en-IN"))
                 }
@@ -260,9 +263,11 @@ class ShrutiEngine(private val context: Context) {
 
     companion object {
         const val HOST = "appassets.androidplatform.net"
-        const val MODEL_URL = "https://huggingface.co/udgamlabs/Shruti/resolve/main/shruti.cact?download=true"
+        // Pinned to a commit so the file can never change under us. Size and SHA-256 are taken from
+        // Hugging Face's own LFS listing for this file (api/models/udgamlabs/Shruti/tree/main, 2026-11-01).
+        const val MODEL_URL = "https://huggingface.co/udgamlabs/Shruti/resolve/ebf52e614065ce20e56affdab641f749a04511a5/shruti.cact?download=true"
         const val MODEL_SHA256 = "b189e954aaed4a9fd41acbad3ac05e486381e96325b22a4c695b9ea5153d7065"
-        const val MODEL_BYTES = 30_932_992L
+        const val MODEL_BYTES = 29_546_527L
         val ORIGIN: Uri = Uri.parse("https://$HOST")
     }
 }

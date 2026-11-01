@@ -173,7 +173,7 @@ fun AskScreen(model: AksModel, nav: Nav) {
         item {
             Header(nav)
             Text("Ask your journal", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(top = 12.dp))
-            Text("Find what you wrote by a word, a name, or a time. Answers are your own entries; nothing is made up.",
+            Text("Type a word, a name or a time, like 'board', 'kal' or 'last week'. Aks shows only what you wrote; it never makes anything up.",
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp, bottom = 16.dp))
             SearchField(query, { query = it }, "e.g. kaam, last week, March")
             if (query.isBlank()) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 14.dp)) {

@@ -18,6 +18,7 @@ sleep 4
 for mode in light dark; do
   if [ "$mode" = dark ]; then adb shell cmd uimode night yes; else adb shell cmd uimode night no; fi
   sleep 3
+  demo --es route tour;     shoot "$mode-0-tour"
   demo --es route today;    shoot "$mode-1-today"
   demo --es route journal;  shoot "$mode-2-journal"
   demo --es route ask;      shoot "$mode-3-ask"

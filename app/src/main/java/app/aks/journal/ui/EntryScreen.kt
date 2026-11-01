@@ -108,7 +108,7 @@ fun EntryScreen(model: AksModel, host: Host, nav: Nav, route: Route.Open) {
             }
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp)) {
-            if (base.fromVoice) Text("Written from speech. Worth a quick read for wrong words.",
+            if (base.fromVoice) Text("Typed from your voice. Check for misheard words.",
                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
             Spacer(Modifier.height(8.dp))
             Bare(title, { title = it }, "Title", MaterialTheme.typography.headlineSmall)
@@ -120,7 +120,7 @@ fun EntryScreen(model: AksModel, host: Host, nav: Nav, route: Route.Open) {
                 onRemove = { confirm = "audio" },
             )
             Spacer(Modifier.height(8.dp))
-            Bare(body, { body = it }, if (base.hasAudio) "Add a note to this recording" else "Write freely. It saves itself.", MaterialTheme.typography.bodyLarge, minLines = 8)
+            Bare(body, { body = it }, if (base.hasAudio) "Add your own note (optional)" else "Start writing. It saves as you type.", MaterialTheme.typography.bodyLarge, minLines = 8)
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 12.dp))
             Text("Mood", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(8.dp))
@@ -150,7 +150,7 @@ fun EntryScreen(model: AksModel, host: Host, nav: Nav, route: Route.Open) {
     when (confirm) {
         "delete" -> Confirm("Delete this entry?", "It will be removed from this phone, with any recording. This can't be undone.", "Delete",
             onYes = { confirm = null; model.delete(base.id); nav.back() }, onNo = { confirm = null })
-        "audio" -> Confirm("Remove the recording?", "The text stays. The audio is deleted from this phone.", "Remove",
+        "audio" -> Confirm("Delete the recording?", "Any text in this entry stays. Only the audio is deleted, for good.", "Delete audio",
             onYes = { confirm = null; model.removeAudio(base.id) }, onNo = { confirm = null })
     }
 }
@@ -171,16 +171,16 @@ private fun AudioCard(e: Entry, playing: Boolean, progress: Float?, engineReady:
             }
             if (progress != null) {
                 Spacer(Modifier.height(12.dp))
-                Text("Turning speech into text, offline…", style = MaterialTheme.typography.labelMedium)
+                Text("Turning your voice into text, on this phone…", style = MaterialTheme.typography.labelMedium)
                 Spacer(Modifier.height(6.dp))
                 LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.tertiary)
             } else {
-                if (!engineReady) Text("Converting needs the offline speech pack (29.5 MB, once).", style = MaterialTheme.typography.labelMedium,
+                if (!engineReady) Text("To turn this into text, Aks needs its offline speech pack: one 29.5 MB download.", style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 10.dp))
                 FlowRow(Modifier.padding(top = 4.dp)) {
-                    TextButton(onClick = { onConvert(false) }) { Text(if (engineReady) "Convert to text" else "Get speech pack") }
-                    if (engineReady) TextButton(onClick = { onConvert(true) }) { Text("Convert and remove audio") }
-                    TextButton(onClick = onRemove) { Text("Remove audio", color = MaterialTheme.colorScheme.error) }
+                    TextButton(onClick = { onConvert(false) }) { Text(if (engineReady) "Turn into text" else "Download speech pack") }
+                    if (engineReady) TextButton(onClick = { onConvert(true) }) { Text("Turn into text, delete audio") }
+                    TextButton(onClick = onRemove) { Text("Delete audio", color = MaterialTheme.colorScheme.error) }
                 }
             }
         }
@@ -206,14 +206,14 @@ fun Bare(value: String, onChange: (String) -> Unit, hint: String, style: TextSty
 @Composable
 fun ExportDialog(hasAudio: Boolean, onDismiss: () -> Unit, onPick: (String) -> Unit) = AlertDialog(
     onDismissRequest = onDismiss,
-    title = { Text("Export") },
+    title = { Text("Export this entry") },
     text = {
         Column {
-            Text("Android will ask where to save it. Exported files are no longer encrypted.", style = MaterialTheme.typography.bodyMedium,
+            Text("Pick a format. Android then asks where to save it. Exported files are not encrypted, so keep them somewhere safe.", style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(8.dp))
-            listOf("pdf" to "PDF", "docx" to "Word", "txt" to "Plain text").forEach { (f, label) -> TextButton(onClick = { onPick(f) }) { Text(label) } }
-            if (hasAudio) TextButton(onClick = { onPick("audio") }) { Text("Original audio") }
+            listOf("pdf" to "PDF document", "docx" to "Word document", "txt" to "Plain text").forEach { (f, label) -> TextButton(onClick = { onPick(f) }) { Text(label) } }
+            if (hasAudio) TextButton(onClick = { onPick("audio") }) { Text("The recording (audio file)") }
         }
     },
     confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },

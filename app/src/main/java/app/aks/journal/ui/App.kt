@@ -139,7 +139,7 @@ fun TodayScreen(model: AksModel, host: Host, nav: Nav) {
             PrivacyLine(locked = remember { model.prefs.getBoolean(PREF_LOCK, false) })
             if (entries.isEmpty()) {
                 Spacer(Modifier.height(28.dp))
-                Notice("Three ways to keep a thought. Voice note keeps your voice. Speak to text turns speech into words as you talk. Write is a blank page. Pick one below.")
+                Notice("Your entries will appear here. Choose how you want to capture below, then tap the round button.")
             }
             if (storage.audioBytes > 500L shl 20 || (storage.voiceOnly > 0 && storage.freeBytes < 1L shl 30)) {
                 Spacer(Modifier.height(24.dp))
@@ -172,9 +172,9 @@ fun TodayScreen(model: AksModel, host: Host, nav: Nav) {
 }
 
 private enum class Mode(val label: String, val hint: String, val icon: androidx.compose.ui.graphics.vector.ImageVector, val action: String) {
-    Voice("Voice note", "Keeps your voice. Turn it into text any time.", Icons.Filled.Mic, "Record a voice note"),
-    Speak("Speak to text", "Words appear as you speak. Audio is kept too.", Icons.Outlined.RecordVoiceOver, "Start speaking to text"),
-    Write("Write", "A blank page. It saves itself.", Icons.Outlined.Edit, "Write a new entry"),
+    Voice("Voice note", "Tap to record your voice. Turn it into text later.", Icons.Filled.Mic, "Record a voice note"),
+    Speak("Speak to text", "Tap and talk. Aks types it; only the text is saved.", Icons.Outlined.RecordVoiceOver, "Start speaking to text"),
+    Write("Write", "Tap for a blank page. It saves as you type.", Icons.Outlined.Edit, "Write a new entry"),
 }
 
 /** One primary button that does whatever mode is chosen above it, like a camera's photo/video switch. */

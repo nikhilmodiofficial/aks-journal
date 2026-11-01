@@ -52,6 +52,10 @@ import app.aks.journal.ui.PREF_LOCK
 import app.aks.journal.ui.PREF_LOCK_AFTER
 import app.aks.journal.ui.PREF_SECURE
 import app.aks.journal.ui.Route
+import app.aks.journal.ui.Tour
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.SideEffect
+import androidx.core.view.WindowCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.io.OutputStream
@@ -107,11 +111,21 @@ class MainActivity : FragmentActivity(), Host {
         engineView = WebView(this).also { root.addView(it, FrameLayout.LayoutParams(1, 1)); it.alpha = 0f; model.engine.attach(it) }
         root.addView(ComposeView(this).apply {
             setContent {
-                AksTheme {
+                val mode by model.themeMode.collectAsState()
+                val dark = when (mode) { "dark" -> true; "light" -> false; else -> isSystemInDarkTheme() }
+                // Status and navigation bar icons follow the app's theme, not just the phone's.
+                SideEffect {
+                    WindowCompat.getInsetsController(window, window.decorView).apply {
+                        isAppearanceLightStatusBars = !dark; isAppearanceLightNavigationBars = !dark
+                    }
+                }
+                AksTheme(dark) {
                     val ready by model.ready.collectAsState()
+                    val tour by model.tour.collectAsState()
                     Surface(color = MaterialTheme.colorScheme.background) {
                         when {
                             locked.value -> LockScreen { authenticate() }
+                            tour -> Tour { model.showTour(false) }
                             ready -> AksApp(model, this@MainActivity, nav) { finish() }
                         }
                     }
@@ -190,8 +204,16 @@ class MainActivity : FragmentActivity(), Host {
     }
     override fun pickBackup(onPicked: (Uri) -> Unit) { pendingPick = onPicked; expectingReturn = true; openDoc.launch(arrayOf("*/*")) }
     override fun withMicrophone(action: () -> Unit) {
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) action()
-        else { pendingMic = action; micPermission.launch(Manifest.permission.RECORD_AUDIO) }
+        // The "recording" notification needs notification permission on Android 13+; ask once, alongside the mic.
+        val withNotice = { action(); askNotificationsOnce() }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) withNotice()
+        else { pendingMic = withNotice; micPermission.launch(Manifest.permission.RECORD_AUDIO) }
+    }
+    private fun askNotificationsOnce() {
+        val p = model.prefs
+        if (p.getBoolean("asked_notifications", false)) return
+        p.edit().putBoolean("asked_notifications", true).apply()
+        askNotifications()
     }
     override fun askNotifications() {
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)

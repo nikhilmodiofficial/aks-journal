@@ -15,7 +15,10 @@ object DemoHooks {
         activity.setScreenProtection(false)
         if (intent.getBooleanExtra("seed", false)) model.insertDemo(samples())
         val nav = model.nav
-        when (val r = intent.getStringExtra("route").orEmpty()) {
+        val route = intent.getStringExtra("route").orEmpty()
+        model.showTour(route == "tour")
+        when (val r = route) {
+            "tour" -> Unit
             "today" -> nav.tab(Route.Today)
             "journal" -> nav.tab(Route.Journal)
             "ask" -> nav.tab(Route.Ask)
