@@ -44,6 +44,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
@@ -124,54 +126,76 @@ fun TodayScreen(model: AksModel, host: Host, nav: Nav) {
         entries.filter { e -> Calendar.getInstance().apply { timeInMillis = e.createdAt }.let {
             it.get(Calendar.DAY_OF_YEAR) == now.get(Calendar.DAY_OF_YEAR) && it.get(Calendar.YEAR) < now.get(Calendar.YEAR) } }
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp)) {
-        Header(nav)
-        Spacer(Modifier.height(28.dp))
-        Text(DateFormat.getDateInstance(DateFormat.FULL).format(Date()), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(6.dp))
-        Text(greeting(now.get(Calendar.HOUR_OF_DAY)), style = MaterialTheme.typography.displaySmall)
-        Spacer(Modifier.height(10.dp))
-        PrivacyLine(locked = remember { model.prefs.getBoolean(PREF_LOCK, false) })
-        Spacer(Modifier.height(40.dp))
-        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-            Surface(
-                onClick = { host.withMicrophone { model.startVoiceNote(); if (model.capture.value != null) nav.go(Route.Capture) } },
-                shape = CircleShape, color = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(96.dp).semantics { contentDescription = "Record a voice note" },
-            ) { Box(contentAlignment = Alignment.Center) { Icon(Icons.Filled.Mic, null, tint = MaterialTheme.colorScheme.onTertiary, modifier = Modifier.size(36.dp)) } }
-            Spacer(Modifier.height(14.dp))
-            Text("Voice note", style = MaterialTheme.typography.titleMedium)
-            Text("Saved as audio. Turn it into text any time.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(24.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                QuietButton(onClick = { nav.go(Route.Open("new", Entry())) }) {
-                    Icon(Icons.Outlined.Edit, null, Modifier.size(18.dp)); Text("Write")
-                }
-                QuietButton(onClick = { host.withMicrophone { model.startSpeakToText(); if (model.capture.value != null) nav.go(Route.Capture) } }) {
-                    Icon(Icons.Outlined.RecordVoiceOver, null, Modifier.size(18.dp)); Text("Speak to text")
-                }
+    // Reading on top, capturing at the bottom where the thumb rests.
+    Column(Modifier.fillMaxSize()) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp)) {
+            Header(nav)
+            Spacer(Modifier.height(16.dp))
+            Text(DateFormat.getDateInstance(DateFormat.FULL).format(Date()), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(4.dp))
+            Text(greeting(now.get(Calendar.HOUR_OF_DAY)), style = MaterialTheme.typography.headlineMedium)
+            Spacer(Modifier.height(8.dp))
+            PrivacyLine(locked = remember { model.prefs.getBoolean(PREF_LOCK, false) })
+            if (entries.isEmpty()) {
+                Spacer(Modifier.height(28.dp))
+                Notice("Three ways to keep a thought. Voice note keeps your voice. Speak to text turns speech into words as you talk. Write is a blank page. Pick one below.")
             }
+            if (storage.audioBytes > 500L shl 20 || (storage.voiceOnly > 0 && storage.freeBytes < 1L shl 30)) {
+                Spacer(Modifier.height(24.dp))
+                Notice(
+                    "Voice notes use ${AksModel.formatBytes(storage.audioBytes)}. Turning them into text frees most of that.",
+                    "Review", onAction = { nav.go(Route.Storage) },
+                )
+            }
+            if (entries.isNotEmpty()) {
+                Spacer(Modifier.height(28.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SectionTitle("Recent", Modifier.weight(1f))
+                    if (entries.size > 4) TextButton(onClick = { nav.tab(Route.Journal) }) { Text("All entries") }
+                }
+                entries.take(4).forEach { EntryRow(it) { nav.go(Route.Open(it.id)) } }
+            }
+            onThisDay.firstOrNull()?.let { past ->
+                Spacer(Modifier.height(28.dp)); SectionTitle("On this day")
+                EntryRow(past, showYear = true) { nav.go(Route.Open(past.id)) }
+            }
+            Spacer(Modifier.height(24.dp))
         }
-        if (storage.audioBytes > 500L shl 20 || (storage.voiceOnly > 0 && storage.freeBytes < 1L shl 30)) {
-            Spacer(Modifier.height(32.dp))
-            Notice(
-                "Voice notes use ${AksModel.formatBytes(storage.audioBytes)}. Turning them into text frees most of that.",
-                "Review", onAction = { nav.go(Route.Storage) },
-            )
-        }
-        if (onThisDay.isNotEmpty()) {
-            Spacer(Modifier.height(36.dp)); SectionTitle("On this day")
-            onThisDay.take(3).forEach { EntryRow(it, showYear = true) { nav.go(Route.Open(it.id)) } }
-        }
-        Spacer(Modifier.height(36.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            SectionTitle("Recent", Modifier.weight(1f))
-            if (entries.size > 3) TextButton(onClick = { nav.tab(Route.Journal) }) { Text("All entries") }
-        }
-        if (entries.isEmpty()) Text("Your first entry will appear here.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 12.dp))
-        entries.take(3).forEach { EntryRow(it) { nav.go(Route.Open(it.id)) } }
-        Spacer(Modifier.height(32.dp))
+        CaptureDock(model, host, nav)
     }
 }
+
+private enum class Mode(val label: String, val hint: String, val icon: androidx.compose.ui.graphics.vector.ImageVector, val action: String) {
+    Voice("Voice note", "Keeps your voice. Turn it into text any time.", Icons.Filled.Mic, "Record a voice note"),
+    Speak("Speak to text", "Words appear as you speak. Audio is kept too.", Icons.Outlined.RecordVoiceOver, "Start speaking to text"),
+    Write("Write", "A blank page. It saves itself.", Icons.Outlined.Edit, "Write a new entry"),
+}
+
+/** One primary button that does whatever mode is chosen above it, like a camera's photo/video switch. */
+@Composable
+private fun CaptureDock(model: AksModel, host: Host, nav: Nav) {
+    val c = MaterialTheme.colorScheme
+    var mode by remember { mutableStateOf(runCatching { Mode.valueOf(model.prefs.getString(PREF_MODE, "Voice")!!) }.getOrDefault(Mode.Voice)) }
+    fun go() = when (mode) {
+        Mode.Voice -> host.withMicrophone { model.startVoiceNote(); if (model.capture.value != null) nav.go(Route.Capture) }
+        Mode.Speak -> host.withMicrophone { model.startSpeakToText(); if (model.capture.value != null) nav.go(Route.Capture) }
+        Mode.Write -> nav.go(Route.Open("new", Entry()))
+    }
+    Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Mode.entries.forEach { m -> Pick(selected = mode == m, onClick = { mode = m; model.prefs.edit().putString(PREF_MODE, m.name).apply() }, label = m.label) }
+        }
+        Spacer(Modifier.height(16.dp))
+        Surface(
+            onClick = { go() }, shape = CircleShape, color = c.tertiary,
+            modifier = Modifier.size(76.dp).semantics { contentDescription = mode.action },
+        ) { Box(contentAlignment = Alignment.Center) { Icon(mode.icon, null, tint = c.onTertiary, modifier = Modifier.size(30.dp)) } }
+        Spacer(Modifier.height(10.dp))
+        Text(mode.hint, style = MaterialTheme.typography.labelMedium, color = c.onSurfaceVariant)
+    }
+}
+
+const val PREF_MODE = "capture_mode"
 
 private fun greeting(hour: Int) = when (hour) { in 5..11 -> "Good morning."; in 12..16 -> "Good afternoon."; in 17..21 -> "Good evening."; else -> "A quiet hour." }
 
