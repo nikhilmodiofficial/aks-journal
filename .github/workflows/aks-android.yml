@@ -172,6 +172,31 @@ jobs:
           git add -A && git commit -qm "Screenshots for $SHA"
           git push -f "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" screenshots
 
+  share-apk:
+    name: Put test APK on the apk branch
+    # Branch builds only: the release APK from the build job is pushed to an "apk" branch so it
+    # can be fetched with git (artifact downloads need a browser login).
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: aks-apk
+      - name: Publish to the apk branch
+        env:
+          SHA: ${{ github.sha }}
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir out && cp aks.apk aks.apk.sha256 out/ && cd out
+          git init -q -b apk
+          git config user.name "aks-ci"; git config user.email "aks-ci@users.noreply.github.com"
+          git add -A && git commit -qm "Test APK for $SHA"
+          git push -f "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" apk
+
   release:
     name: Publish GitHub Release
     needs: build
