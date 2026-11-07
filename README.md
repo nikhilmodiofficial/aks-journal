@@ -54,6 +54,8 @@ To build locally you need JDK 17, Android SDK 36 and Gradle 8.14.6. Run `gradle 
 An APK can install over an earlier one only if both are signed with the same key. To set that up:
 
 1. Create a key once: `keytool -genkeypair -v -keystore aks.jks -alias aks -keyalg RSA -keysize 4096 -validity 10000`
+   - `keytool` comes with any JDK (for example Eclipse Temurin 17). On Windows, run it from a normal (not administrator) PowerShell in a folder you own, such as `cd $HOME\Documents`; an administrator window opens in `C:\Windows\system32`, where the file cannot be written.
+   - Windows, to copy the key for the secret below: `[Convert]::ToBase64String([IO.File]::ReadAllBytes("$HOME\Documents\aks.jks")) | Set-Clipboard`
 2. Keep `aks.jks` and its password somewhere safe outside this repo. If you lose them, future updates will need a fresh install.
 3. Add these repository secrets:
    - `AKS_KEYSTORE_B64`: the output of `base64 -w0 aks.jks`
