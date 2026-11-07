@@ -337,11 +337,11 @@ class AksModel(app: Application) : AndroidViewModel(app) {
         recorder = rec
         RecordingService.start(ctx)
         if (phone.available) {
-            _capture.value = Capture(CaptureMode.SpeakToText, engine = "Typing as you speak")
+            _capture.value = Capture(CaptureMode.SpeakToText, engine = "Live typing, on this phone")
             phone.language = prefs.getString(PREF_SPEECH_LANG, "en-IN") ?: "en-IN"
             phone.onPartial = { p -> _capture.update { it?.copy(partial = p) } }
             phone.onSegment = { t -> _capture.update { it?.copy(text = Tidy.join(it.text, t), partial = "") } }
-            phone.onFailed = { phoneFailed() }
+            phone.onFailed = { why -> phoneFailed(why) }
             phone.start()
             rec.onPcm = phone::feed
             watchSilence(rec)
@@ -350,24 +350,26 @@ class AksModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** The phone's recogniser gave up mid-way. The recording never stopped; carry on quietly. */
-    private fun phoneFailed() {
+    private fun phoneFailed(why: String) {
         val rec = recorder ?: return
         rec.onPcm = null
-        if (engineInstalled) useSpeechPack(rec, switching = true)
-        else _capture.update { it?.copy(gap = true, partial = "", engine = "Still recording. The rest is kept as audio.") }
+        if (engineInstalled) {
+            useSpeechPack(rec, switching = true)
+            _capture.update { it?.copy(engine = "Live typing stopped: $why. AKS's own engine is writing instead, a few sentences at a time.") }
+        } else _capture.update { it?.copy(gap = true, partial = "", engine = "Live typing stopped: $why. Still recording; the rest is kept as audio.") }
     }
 
     /** If Android gives the mic to the recogniser instead of sharing it, stop the recogniser: the recording comes first. */
     private fun watchSilence(rec: Recorder) = viewModelScope.launch {
         while (recorder === rec && _capture.value?.saving == false) {
-            if (rec.onPcm != null && rec.silencedMs > 1_500) { phone.cancel(); phoneFailed(); break }
+            if (rec.onPcm != null && rec.silencedMs > 1_500) { phone.cancel(); phoneFailed("Android gave the microphone to the recogniser"); break }
             delay(250)
         }
     }
 
     private fun useSpeechPack(rec: Recorder, switching: Boolean) {
         val queue = Channel<ShortArray>(Channel.UNLIMITED).also { chunks = it }
-        _capture.update { (it ?: Capture(CaptureMode.SpeakToText)).copy(engine = "Typing as you speak", gap = switching || (it?.gap == true), partial = "") }
+        _capture.update { (it ?: Capture(CaptureMode.SpeakToText)).copy(engine = "AKS's own engine: your words appear a few sentences at a time", gap = switching || (it?.gap == true), partial = "") }
         rec.onChunk = { queue.trySend(it) }
         chunkJob = viewModelScope.launch(Dispatchers.IO) {
             for (chunk in queue) {

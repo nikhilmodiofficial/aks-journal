@@ -48,7 +48,8 @@ class PhoneTranscriber(private val context: Context) {
     var language = "en-IN"
     var onPartial: (String) -> Unit = {}
     var onSegment: (String) -> Unit = {}
-    var onFailed: () -> Unit = {}
+    /** The recogniser gave up for good; the argument says why, in words the person can act on. */
+    var onFailed: (String) -> Unit = {}
 
     private val main = Handler(Looper.getMainLooper())
     private val queue = java.util.concurrent.LinkedBlockingQueue<ByteArray>()
@@ -58,11 +59,12 @@ class PhoneTranscriber(private val context: Context) {
     private var readSide: android.os.ParcelFileDescriptor? = null
     private var writer: Thread? = null
     private var restarts = 0
+    private var hiccups = 0
     private var ended = CompletableDeferred<Unit>()
 
     /** Call on the main thread. */
     fun start() {
-        running = true; restarts = 0; ended = CompletableDeferred(); queue.clear()
+        running = true; restarts = 0; hiccups = 0; ended = CompletableDeferred(); queue.clear()
         writer = Thread {
             while (true) {
                 val b = try { queue.take() } catch (_: InterruptedException) { break }
@@ -106,16 +108,18 @@ class PhoneTranscriber(private val context: Context) {
         readSide = read
         recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(context).apply {
             setRecognitionListener(object : RecognitionListener {
-                override fun onSegmentResults(segmentResults: Bundle) { first(segmentResults)?.let(onSegment) }
+                override fun onSegmentResults(segmentResults: Bundle) { hiccups = 0; first(segmentResults)?.let(onSegment) }
                 override fun onEndOfSegmentedSession() { if (running) again() else ended.complete(Unit) }
                 // Recognisers without segmented sessions answer once and stop: keep the text, start again.
                 override fun onResults(results: Bundle?) { results?.let(::first)?.let(onSegment); if (running) again() else ended.complete(Unit) }
-                override fun onPartialResults(partial: Bundle?) { partial?.let(::first)?.let(onPartial) }
+                override fun onPartialResults(partial: Bundle?) { hiccups = 0; partial?.let(::first)?.let(onPartial) }
                 override fun onError(error: Int) {
                     when {
                         !running -> ended.complete(Unit)
                         error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> again()
-                        else -> { running = false; queue.offer(ByteArray(0)); ended.complete(Unit); teardown(); onFailed() }
+                        // Busy, client or service hiccups are often momentary: retry a few times before giving up.
+                        error in TRANSIENT && ++hiccups <= 3 -> main.postDelayed({ if (running) session() }, 300L * hiccups)
+                        else -> { running = false; queue.offer(ByteArray(0)); ended.complete(Unit); teardown(); onFailed(reason(error)) }
                     }
                 }
                 override fun onReadyForSpeech(params: Bundle?) = Unit
@@ -139,10 +143,25 @@ class PhoneTranscriber(private val context: Context) {
         }
     }
 
+    private fun reason(error: Int) = when (error) {
+        12, 13 -> "this phone has no offline speech pack for ${languageName()}. Add it in Android Settings › System › Languages › On-device speech recognition, or pick another language in AKS Settings › Speech"
+        9 -> "the microphone permission was refused to the phone's recogniser"
+        1, 2 -> "the phone's recogniser wanted the internet for ${languageName()}, and AKS only allows on-device speech"
+        3 -> "the recogniser couldn't read the audio"
+        else -> "the phone's recogniser stopped (code $error)"
+    }
+
+    private fun languageName() = java.util.Locale.forLanguageTag(language).getDisplayName(java.util.Locale.ENGLISH)
+
     private fun again() {
         if (!running) return
-        if (++restarts > 200) { running = false; onFailed(); return }
+        if (++restarts > 200) { running = false; onFailed("it ran for a very long time"); return }
         main.post { if (running) session() }
+    }
+
+    private companion object {
+        /** ERROR_SERVER, ERROR_CLIENT, ERROR_RECOGNIZER_BUSY, ERROR_TOO_MANY_REQUESTS, ERROR_SERVER_DISCONNECTED. */
+        val TRANSIENT = setOf(4, 5, 8, 10, 11)
     }
 
     private fun first(b: Bundle) = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()?.takeIf(String::isNotEmpty)
