@@ -189,7 +189,7 @@ class EncryptedVault(context: Context) {
         var encryptedBytes = 0L
         val magic = ByteArray(BACKUP_MAGIC.size)
         readFully(buffered, magic)
-        require(magic.contentEquals(BACKUP_MAGIC)) { "This is not an Aks encrypted backup." }
+        require(magic.contentEquals(BACKUP_MAGIC)) { "This is not an AKS encrypted backup." }
         require(buffered.read() == BACKUP_VERSION) { "This backup version is not supported." }
         val salt = ByteArray(BACKUP_SALT_BYTES).also { readFully(buffered, it) }
         val iv = ByteArray(BACKUP_IV_BYTES).also { readFully(buffered, it) }
@@ -355,7 +355,7 @@ class EncryptedVault(context: Context) {
                                 require(!manifestSeen && manifest.optString("app") == "Aks Journal" &&
                                     manifest.optString("format") == "aks-journal-backup-encrypted" &&
                                     manifest.optInt("schemaVersion", -1) in 1..SCHEMA_VERSION) {
-                                    "This backup does not contain a valid Aks manifest."
+                                    "This backup does not contain a valid AKS manifest."
                                 }
                                 manifestSeen = true
                             } finally { bytes.fill(0) }

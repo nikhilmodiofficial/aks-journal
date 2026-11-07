@@ -1,6 +1,6 @@
-# Aks
+# AKS
 
-A private journal for Android that works fully offline. You can speak or type entries in Hindi, English or Hinglish. Aks has no account, no server, no analytics and no cloud AI.
+A private journal for Android with no internet access at all. You can speak or type entries in Hindi, English or Hinglish. AKS has no account, no server, no analytics and no cloud AI, and it does not hold Android's INTERNET permission, so it cannot send anything anywhere. Anyone can check that in the app's permissions.
 
 ## Three ways to save
 
@@ -14,7 +14,7 @@ When audio starts to take up space, open **Settings → Storage**. From there yo
 
 Open **Releases** and download `aks.apk` from the newest build. Its SHA-256 is attached alongside it.
 
-Before you install over the old ChatGPT-built version, open that version and take a full backup. Aks migrates the old vault on first launch, and it can also restore old `.aksjournal` backups.
+Before you install over the old ChatGPT-built version, open that version and take a full backup. AKS migrates the old vault on first launch, and it can also restore old `.aksjournal` backups.
 
 ## How it works
 
@@ -23,9 +23,14 @@ Before you install over the old ChatGPT-built version, open that version and tak
 | UI | Kotlin + Jetpack Compose, one activity, Newsreader typeface, ink/bone/oxblood palette |
 | Storage | SQLCipher database. Its key is random and wrapped by an Android Keystore AES-256-GCM key |
 | Audio | 16 kHz mono, AAC in .m4a. Each file is encrypted with a Keystore key |
-| Speech to text | The phone's on-device recogniser if it has one. Otherwise the optional Shruti pack (about 31 MB, checked by SHA-256), which runs in an isolated WebView |
+| Speech to text | The phone's on-device recogniser if it has one (on-device only, never an online service). Otherwise the built-in Shruti engine (29.5 MB, bundled at build time and checked by SHA-256), which runs in an isolated WebView |
 | Read aloud | The phone's offline Hindi/English voices |
-| Ask your journal | Local search with Hinglish spelling folding and date phrases ("pichhle hafte", "last March"). There is no language model, so it cannot make things up |
+| Ask your journal | Two searches fused: your words (Hinglish spelling folding, date phrases like "pichhle hafte") and meaning (potion-base-8M static embeddings, 7.7 MB, vectors kept in the encrypted database). Answers are your own sentences, marked; nothing is generated. See [docs/meaning-search.md](docs/meaning-search.md) |
+| Related entries | Under each entry, up to three earlier entries close in meaning |
+| Tidy up | Rule-based clean-up you accept or reject: filler sounds, repeated words, spacing, capitals. Hindi and Hinglish words are never changed |
+| Share and copy | Android's share sheet (ChatGPT, Claude, anything) or a clipboard copy marked sensitive. Only title and text; a one-time notice explains that the text leaves AKS |
+| Snapshot | Streaks, days written, words, moods and tags, computed on the phone each time you look. Nothing about usage is recorded |
+| Daily reminder | One notification at a time you choose, skipped on days you have written. It never shows entry text |
 | Export | TXT, DOCX and PDF for one entry or all entries. Encrypted backups use PBKDF2 (600k iterations) and AES-GCM per record |
 | Reminders | Export reminders daily, weekly or fortnightly |
 

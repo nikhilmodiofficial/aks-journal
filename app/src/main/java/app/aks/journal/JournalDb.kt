@@ -28,13 +28,24 @@ data class Entry(
     val heading get() = title.ifBlank { body.lineSequence().firstOrNull { it.isNotBlank() }?.take(60) ?: if (hasAudio) "Voice note" else "Untitled" }
 }
 
-/** Encrypted SQLite (SQLCipher). One row per entry, plus an FTS4 index of normalised text. */
+/** One stored passage vector: which entry, which part of its body (start = -1 for the title). */
+class StoredPassage(val entryId: String, val start: Int, val end: Int, val vector: ByteArray)
+
+/**
+ * Encrypted SQLite (SQLCipher). One row per entry, an FTS4 index of normalised text, and the
+ * meaning-search vectors of each entry's passages (also inside the encrypted database).
+ */
 class JournalDb(context: Context) {
     private val db: SupportSQLiteDatabase
 
+    /** Turns an entry into passage vectors when it is saved; null while the model is loading. */
+    @Volatile var indexer: ((Entry) -> Pair<String, List<Passage>>?)? = null
+    /** Embeds a passage's text; set together with [indexer]. */
+    @Volatile var vectorOf: ((String) -> FloatArray?)? = null
+
     init {
         System.loadLibrary("sqlcipher")
-        val callback = object : SupportSQLiteOpenHelper.Callback(1) {
+        val callback = object : SupportSQLiteOpenHelper.Callback(3) {
             override fun onCreate(db: SupportSQLiteDatabase) {
                 db.execSQL(
                     """CREATE TABLE entries (id TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
@@ -43,11 +54,24 @@ class JournalDb(context: Context) {
                 )
                 db.execSQL("CREATE INDEX entries_created ON entries(created_at)")
                 db.execSQL("CREATE VIRTUAL TABLE entries_fts USING fts4(norm)")
+                createV2(db); createV3(db)
             }
-            override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+            override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
+                if (oldVersion < 2) createV2(db)
+                if (oldVersion < 3) createV3(db)
+            }
         }
         val config = SupportSQLiteOpenHelper.Configuration.builder(context).name("aks.db").callback(callback).build()
         db = SupportOpenHelperFactory(KeyBox.databasePassphrase(context)).create(config).writableDatabase
+    }
+
+    private fun createV2(db: SupportSQLiteDatabase) {
+        db.execSQL("CREATE TABLE passages (entry_id TEXT NOT NULL, model TEXT NOT NULL, start INTEGER NOT NULL, finish INTEGER NOT NULL, vec BLOB NOT NULL)")
+        db.execSQL("CREATE INDEX passages_entry ON passages(entry_id)")
+    }
+
+    private fun createV3(db: SupportSQLiteDatabase) {
+        db.execSQL("CREATE TABLE search_checks (id INTEGER PRIMARY KEY AUTOINCREMENT, question TEXT NOT NULL, entry_id TEXT NOT NULL)")
     }
 
     fun all(): List<Entry> = db.query("SELECT * FROM entries ORDER BY created_at DESC").use { c -> buildList { while (c.moveToNext()) add(c.entry()) } }
@@ -67,14 +91,53 @@ class JournalDb(context: Context) {
         else { db.update("entries", CONFLICT_ABORT, values, "rowid = ?", arrayOf(rowId)); rowId }
         db.execSQL("DELETE FROM entries_fts WHERE docid = ?", arrayOf(docId))
         db.execSQL("INSERT INTO entries_fts(docid, norm) VALUES (?, ?)", arrayOf<Any>(docId, Search.normalize("${e.title} ${e.body} ${e.tags.joinToString(" ")}")))
+        index(e)
     }
+
+    /** Replaces an entry's passage vectors. Skipped (left for the next backfill) while the model is loading. */
+    private fun index(e: Entry) {
+        val make = indexer ?: return
+        val embed = vectorOf ?: return
+        val (model, passages) = make(e) ?: return
+        db.execSQL("DELETE FROM passages WHERE entry_id = ?", arrayOf(e.id))
+        for (p in passages) {
+            val v = embed(p.text) ?: continue
+            val values = ContentValues().apply { put("entry_id", e.id); put("model", model); put("start", p.start); put("finish", p.end); put("vec", Vectors.pack(v)) }
+            db.insert("passages", CONFLICT_ABORT, values)
+        }
+    }
+
+    /** Entries with no vectors from [model] yet: new installs, a model update, or saves made while it loaded. */
+    fun unindexed(model: String): List<String> = db.query(
+        "SELECT id FROM entries WHERE id NOT IN (SELECT DISTINCT entry_id FROM passages WHERE model = ?)", arrayOf(model),
+    ).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
+
+    /** Re-indexes one entry without touching anything else. */
+    fun reindex(id: String) = tx { get(id)?.let(::index) }
+
+    fun dropOtherModels(model: String) = tx { db.execSQL("DELETE FROM passages WHERE model != ?", arrayOf(model)) }
+
+    fun passages(model: String): List<StoredPassage> = db.query("SELECT entry_id, start, finish, vec FROM passages WHERE model = ?", arrayOf(model))
+        .use { c -> buildList { while (c.moveToNext()) add(StoredPassage(c.getString(0), c.getInt(1), c.getInt(2), c.getBlob(3))) } }
+
+    // ---- The private search check (Settings › Search check): question -> the entry it should find.
+    fun checks(): List<Triple<Long, String, String>> = db.query("SELECT id, question, entry_id FROM search_checks ORDER BY id")
+        .use { c -> buildList { while (c.moveToNext()) add(Triple(c.getLong(0), c.getString(1), c.getString(2))) } }
+    fun addCheck(question: String, entryId: String) = tx {
+        db.insert("search_checks", CONFLICT_ABORT, ContentValues().apply { put("question", question.take(300)); put("entry_id", entryId) })
+    }
+    fun deleteCheck(id: Long) = tx { db.delete("search_checks", "id = ?", arrayOf(id)) }
 
     fun delete(id: String) = tx {
         rowId(id)?.let { db.execSQL("DELETE FROM entries_fts WHERE docid = ?", arrayOf(it)) }
+        db.delete("passages", "entry_id = ?", arrayOf(id))
+        db.delete("search_checks", "entry_id = ?", arrayOf(id))
         db.delete("entries", "id = ?", arrayOf(id))
     }
 
-    fun deleteAll() = tx { db.execSQL("DELETE FROM entries_fts"); db.execSQL("DELETE FROM entries") }
+    fun deleteAll() = tx {
+        db.execSQL("DELETE FROM entries_fts"); db.execSQL("DELETE FROM passages"); db.execSQL("DELETE FROM search_checks"); db.execSQL("DELETE FROM entries")
+    }
 
     /** Ids whose text contains every term (prefix match). Terms must already be normalised. */
     fun match(terms: List<String>): Set<String> {

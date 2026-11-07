@@ -68,11 +68,16 @@ interface Host {
     fun askNotifications()
     fun setScreenProtection(on: Boolean)
     fun setAppLock(on: Boolean, done: (Boolean) -> Unit)
+    /** Opens Android's share sheet with [text]; the person picks the app. Nothing leaves until they do. */
+    fun share(subject: String, text: String)
+    /** Copies [text], marked sensitive so Android hides it from clipboard previews. */
+    fun copy(text: String)
 }
 
 sealed interface Route {
     data object Today : Route; data object Journal : Route; data object Ask : Route
     data object Settings : Route; data object Storage : Route; data object Privacy : Route; data object Capture : Route
+    data object Insights : Route; data object Checks : Route
     data class Open(val id: String, val draft: Entry? = null) : Route
 }
 
@@ -107,6 +112,8 @@ fun AksApp(model: AksModel, host: Host, nav: Nav, onExit: () -> Unit) {
                 Route.Storage -> StorageScreen(model, nav)
                 Route.Privacy -> PrivacyScreen(nav)
                 Route.Capture -> CaptureScreen(model, nav)
+                Route.Insights -> InsightsScreen(model, host, nav)
+                Route.Checks -> ChecksScreen(model, nav)
                 // Keyed by route so moving from one entry straight to another never reuses its state.
                 is Route.Open -> androidx.compose.runtime.key(top) { EntryScreen(model, host, nav, top) }
             }
@@ -156,6 +163,19 @@ fun TodayScreen(model: AksModel, host: Host, nav: Nav) {
                 }
                 entries.take(4).forEach { EntryRow(it) { nav.go(Route.Open(it.id)) } }
             }
+            if (entries.isNotEmpty()) {
+                val snap = remember(entries) { model.snapshot() }
+                Spacer(Modifier.height(28.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SectionTitle("Your writing", Modifier.weight(1f))
+                    TextButton(onClick = { nav.go(Route.Insights) }) { Text("Snapshot") }
+                }
+                Text(
+                    (if (snap.currentStreak > 0) "${snap.currentStreak}-day streak  ·  " else "") +
+                        "${snap.daysWritten30} of the last 30 days  ·  ${snap.words30} words",
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             onThisDay.firstOrNull()?.let { past ->
                 Spacer(Modifier.height(28.dp)); SectionTitle("On this day")
                 EntryRow(past, showYear = true) { nav.go(Route.Open(past.id)) }
@@ -173,7 +193,7 @@ fun TodayScreen(model: AksModel, host: Host, nav: Nav) {
 
 private enum class Mode(val label: String, val hint: String, val icon: androidx.compose.ui.graphics.vector.ImageVector, val action: String) {
     Voice("Voice note", "Tap to record your voice. Turn it into text later.", Icons.Filled.Mic, "Record a voice note"),
-    Speak("Speak to text", "Tap and talk. Aks types it; only the text is saved.", Icons.Outlined.RecordVoiceOver, "Start speaking to text"),
+    Speak("Speak to text", "Tap and talk. AKS types it; only the text is saved.", Icons.Outlined.RecordVoiceOver, "Start speaking to text"),
     Write("Write", "Tap for a blank page. It saves as you type.", Icons.Outlined.Edit, "Write a new entry"),
 }
 
@@ -182,23 +202,13 @@ private enum class Mode(val label: String, val hint: String, val icon: androidx.
 private fun CaptureDock(model: AksModel, host: Host, nav: Nav) {
     val c = MaterialTheme.colorScheme
     var mode by remember { mutableStateOf(runCatching { Mode.valueOf(model.prefs.getString(PREF_MODE, "Voice")!!) }.getOrDefault(Mode.Voice)) }
-    var needPack by remember { mutableStateOf(false) }
-    val download by model.engineProgress.collectAsState()
     fun voice() = host.withMicrophone { model.startVoiceNote(); if (model.capture.value != null) nav.go(Route.Capture) }
     fun go() = when (mode) {
         Mode.Voice -> voice()
-        Mode.Speak -> if (!model.canSpeakToText) needPack = true
+        Mode.Speak -> if (!model.canSpeakToText) model.notify("Speak to text isn't available on this phone. Record a voice note instead.")
             else host.withMicrophone { model.startSpeakToText(); if (model.capture.value != null) nav.go(Route.Capture) }
         Mode.Write -> nav.go(Route.Open("new", Entry()))
     }
-    if (needPack) androidx.compose.material3.AlertDialog(
-        onDismissRequest = { needPack = false },
-        title = { Text("One download, then it works offline") },
-        text = { Text(if (download != null) "Downloading the speech pack… ${(download!! * 100).toInt()}%. You can keep using Aks meanwhile."
-            else "Your phone doesn't have its own offline speech-to-text, so Aks needs its speech pack (29.5 MB) to type what you say. It downloads once; after that, nothing goes online.") },
-        confirmButton = { TextButton(enabled = download == null, onClick = { model.installEngine(); needPack = false }) { Text("Download now") } },
-        dismissButton = { TextButton(onClick = { needPack = false; voice() }) { Text("Record a voice note instead") } },
-    )
     Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Mode.entries.forEach { m -> Pick(selected = mode == m, onClick = { mode = m; model.prefs.edit().putString(PREF_MODE, m.name).apply() }, label = m.label) }

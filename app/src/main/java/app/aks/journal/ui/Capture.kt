@@ -91,7 +91,7 @@ fun CaptureScreen(model: AksModel, nav: Nav) {
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
                 val words = listOf(current.text, current.partial).filter { it.isNotBlank() }.joinToString(" ")
-                Text(words.ifBlank { "Start talking. Your words appear here as Aks hears them." },
+                Text(words.ifBlank { "Start talking. Your words appear here as AKS hears them." },
                     style = MaterialTheme.typography.bodyLarge,
                     color = if (words.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.verticalScroll(rememberScrollState()))

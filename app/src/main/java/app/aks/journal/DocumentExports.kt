@@ -43,7 +43,7 @@ object DocumentExports {
 
     fun writeTxt(entries: JSONArray, output: OutputStream) {
         output.bufferedWriter(Charsets.UTF_8).use { writer ->
-            writer.write("Aks Journal\nA private record of your days\n")
+            writer.write("AKS Journal\nA private record of your days\n")
             writer.write("Exported: ${DateFormat.getDateTimeInstance().format(Date())}\n")
             writer.write("Entries: ${entries.length()}\n\n")
             for (i in 0 until entries.length()) {
@@ -89,7 +89,7 @@ object DocumentExports {
             page.canvas.drawText("Personal journal export", left + 58f, 37f, metaPaint)
             page.canvas.drawLine(left, 51f, pageWidth - left, 51f, metaPaint)
             page.canvas.drawLine(left, 813f, pageWidth - left, 813f, metaPaint)
-            page.canvas.drawText("Aks Journal", left, 829f, metaPaint)
+            page.canvas.drawText("AKS Journal", left, 829f, metaPaint)
             page.canvas.drawText("$pageNumber", pageWidth - left - 10f, 829f, metaPaint)
         }
 
@@ -151,7 +151,7 @@ object DocumentExports {
         val xml = buildString {
             append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
             append("<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>")
-            append(paragraph("Aks Journal", "Title"))
+            append(paragraph("AKS Journal", "Title"))
             append(paragraph("A private record of your days", "Subtitle"))
             append(paragraph("Exported ${DateFormat.getDateTimeInstance().format(Date())}", "Subtitle"))
             for (i in 0 until entries.length()) {

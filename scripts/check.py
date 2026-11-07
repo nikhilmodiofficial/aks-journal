@@ -18,6 +18,13 @@ need(not re.search(r"http://(?!schemas\.)", kotlin + manifest), "No cleartext ht
 need('android:allowBackup="false"' in manifest, "Android cloud backup must be off.")
 nsc = (src / "res/xml/network_security_config.xml").read_text()
 need('cleartextTrafficPermitted="false"' in nsc and "networkSecurityConfig" in manifest, "Cleartext traffic must be off (network security config).")
+# The promise: AKS cannot reach the network. No permission, and no networking code to use one.
+need(re.search(r'android\.permission\.INTERNET"\s+tools:node="remove"', manifest), "INTERNET must be removed from the manifest (tools:node=\"remove\").")
+need(not re.search(r'<uses-permission[^>]*INTERNET"\s*/>', manifest), "AKS must never request the INTERNET permission.")
+for pattern, what in [(r"import java\.net\.(URL|HttpURLConnection|Socket|InetAddress)", "java.net networking"),
+                      (r"import (okhttp3|retrofit2|io\.ktor|com\.android\.volley)", "an HTTP library"),
+                      (r"import com\.google\.firebase", "Firebase"), (r"openConnection\(", "URL connections")]:
+    need(not re.search(pattern, kotlin), f"No {what} in app code: AKS has no internet access.")
 need("tileToken" in kotlin, "External intents must not be able to start a recording.")
 exported = re.findall(r'<(activity|service|receiver)[^>]*android:exported="true"[^>]*android:name="([^"]+)"|<(?:activity|service|receiver)[^>]*android:name="([^"]+)"[^>]*android:exported="true"', manifest)
 names = {n for t in exported for n in t[1:] if n}

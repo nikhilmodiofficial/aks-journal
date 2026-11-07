@@ -92,6 +92,19 @@ jobs:
           APK=app/build/outputs/apk/release/app-release.apk
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$APK"
           ! "$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging "$APK" | grep -q "application-debuggable"
+          # The promise, checked on the real APK: no internet permission, from AKS or any library.
+          PERMS=$("$ANDROID_HOME/build-tools/36.0.0/aapt2" dump permissions "$APK")
+          echo "$PERMS"
+          if grep -Eq "android.permission.(INTERNET|ACCESS_NETWORK_STATE|ACCESS_WIFI_STATE)" <<< "$PERMS"; then
+            echo "::error title=Network permission::The APK requests network access. AKS must not."; exit 1
+          fi
+          # The speech and meaning models are inside the APK, stored uncompressed.
+          LIST=$(unzip -lv "$APK")
+          for f in assets/model/shruti.cact assets/embed/potion-base-8m.aksv assets/embed/potion-base-8m.vocab; do
+            case "$LIST" in *"$f"*) ;; *) echo "::error title=Missing model::$f is not in the APK"; exit 1 ;; esac
+          done
+          echo "$LIST" | awk '/assets\/model\/shruti.cact/ { found = 1; if ($2 != "Stored") bad = 1 } END { exit (found && !bad) ? 0 : 1 }' \
+            || { echo "::error::shruti.cact must be stored uncompressed"; exit 1; }
           cp "$APK" aks.apk && sha256sum aks.apk | tee aks.apk.sha256
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

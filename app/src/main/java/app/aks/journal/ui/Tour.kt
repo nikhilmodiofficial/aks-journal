@@ -39,15 +39,15 @@ private data class Step(val title: String, val lines: List<Pair<ImageVector, Str
 private val STEPS = listOf(
     Step("A journal only you can read.", listOf(
         Icons.Outlined.Lock to "Everything stays on this phone, encrypted. No account, no cloud, no ads.",
-        Icons.Outlined.Shield to "Turn on App lock in Settings to ask for your fingerprint when Aks opens.",
+        Icons.Outlined.Shield to "Turn on App lock in Settings to ask for your fingerprint when AKS opens.",
     )),
     Step("Three ways to capture a thought.", listOf(
         Icons.Filled.Mic to "Voice note records your voice. Turn it into text whenever you like.",
-        Icons.Outlined.RecordVoiceOver to "Speak to text: you talk, Aks types. Only the words are saved.",
+        Icons.Outlined.RecordVoiceOver to "Speak to text: you talk, AKS types. Only the words are saved.",
         Icons.Outlined.Edit to "Write gives you a blank page that saves as you type.",
     )),
     Step("Find anything later.", listOf(
-        Icons.Outlined.Search to "Ask your journal in plain words: 'kal', 'last week', 'board meeting'. Aks shows only what you wrote.",
+        Icons.Outlined.Search to "Ask your journal in plain words: 'kal', 'last week', 'board meeting'. AKS shows only what you wrote.",
         Icons.Filled.Mic to "Recordings take space. Settings › Storage turns them into text and frees it up.",
     )),
     Step("Keep a copy somewhere safe.", listOf(

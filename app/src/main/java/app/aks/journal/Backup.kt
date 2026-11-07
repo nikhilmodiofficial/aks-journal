@@ -76,7 +76,7 @@ object BackupCodec {
     fun read(input: InputStream, password: CharArray, sink: Sink) {
         val data = DataInputStream(input.buffered())
         val magic = ByteArray(MAGIC.size).also(data::readFully)
-        require(magic.contentEquals(MAGIC)) { "This is not an Aks backup." }
+        require(magic.contentEquals(MAGIC)) { "This is not an AKS backup." }
         val iterations = data.readInt().also { require(it in 100_000..5_000_000) { "Backup header is damaged." } }
         val salt = ByteArray(16).also(data::readFully)
         val key = derive(password, salt, iterations)
@@ -134,7 +134,7 @@ object BackupCodec {
     }
 }
 
-/** Moves data from the first version of Aks (encrypted JSON vault) into the new database. */
+/** Moves data from the first version of AKS (encrypted JSON vault) into the new database. */
 object Legacy {
     fun hasLocalVault(context: Context) = File(context.filesDir, "vault/journal.aks").isFile
 
@@ -161,7 +161,7 @@ object Legacy {
         return old.length()
     }
 
-    /** Restores a backup made by the first version of Aks, via its own reader, then migrates it. */
+    /** Restores a backup made by the first version of AKS, via its own reader, then migrates it. */
     fun restoreOldBackup(context: Context, input: InputStream, password: CharArray, db: JournalDb, audio: AudioStore): Int {
         EncryptedVault(context).restoreEncryptedBackup(input, password)
         return migrate(context, db, audio)

@@ -82,6 +82,19 @@ fun EntryScreen(model: AksModel, host: Host, nav: Nav, route: Route.Open) {
     var menu by remember { mutableStateOf(false) }
     var exportOpen by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf<String?>(null) }
+    var tidy by remember { mutableStateOf<app.aks.journal.Cleanup.Result?>(null) }
+    var shareAsk by remember { mutableStateOf<String?>(null) } // "share" | "copy" before the first time
+    val meaningReady by model.meaningReady.collectAsState()
+    val related by androidx.compose.runtime.produceState(initialValue = emptyList<Entry>(), draftId, meaningReady) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { model.related(draftId) }
+    }
+    /** Only what you wrote leaves: the title and text. No date, mood, tags or recording. */
+    fun shareText() = listOf(title.trim(), body.trim()).filter(String::isNotEmpty).joinToString("\n\n")
+    fun doShare(kind: String) {
+        if (shareText().isBlank()) { model.notify("There's no text to share yet."); return }
+        if (!model.prefs.getBoolean(PREF_SHARE_SEEN, false)) { shareAsk = kind; return }
+        if (kind == "copy") host.copy(shareText()) else host.share(title.trim(), shareText())
+    }
 
     fun current(): Entry = (model.entry(draftId) ?: base).copy(
         title = title.trim(), body = body, mood = mood,
@@ -102,6 +115,13 @@ fun EntryScreen(model: AksModel, host: Host, nav: Nav, route: Route.Open) {
                 style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
             IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, contentDescription = "More") }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(text = { Text("Share…") }, onClick = { menu = false; doShare("share") })
+                DropdownMenuItem(text = { Text("Copy text") }, onClick = { menu = false; doShare("copy") })
+                DropdownMenuItem(text = { Text("Tidy up text") }, onClick = {
+                    menu = false
+                    val r = model.tidy(body)
+                    if (r.changed) tidy = r else model.notify("Nothing to tidy. The text already looks clean.")
+                })
                 DropdownMenuItem(text = { Text("Read aloud") }, onClick = { menu = false; model.readAloud("$title. $body") })
                 DropdownMenuItem(text = { Text("Export") }, onClick = { menu = false; exportOpen = true })
                 DropdownMenuItem(text = { Text("Delete", color = MaterialTheme.colorScheme.error) }, onClick = { menu = false; confirm = "delete" })
@@ -116,7 +136,7 @@ fun EntryScreen(model: AksModel, host: Host, nav: Nav, route: Route.Open) {
             if (base.hasAudio) AudioCard(
                 e = base, playing = playing == base.id, progress = converting[base.id], engineReady = engineReady,
                 onPlay = { model.togglePlay(base.id) },
-                onConvert = { remove -> if (engineReady) model.transcribe(base.id, remove) else nav.go(Route.Settings) },
+                onConvert = { remove -> model.transcribe(base.id, remove) },
                 onRemove = { confirm = "audio" },
             )
             Spacer(Modifier.height(8.dp))
@@ -133,6 +153,12 @@ fun EntryScreen(model: AksModel, host: Host, nav: Nav, route: Route.Open) {
             Text("Tags", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(6.dp))
             Bare(tags, { tags = it }, "work, family, ideas", MaterialTheme.typography.bodyMedium)
+            if (related.isNotEmpty()) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(top = 20.dp, bottom = 4.dp))
+                Text("You wrote something similar", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 8.dp))
+                related.forEach { r -> EntryRow(r, showYear = true) { nav.go(Route.Open(r.id)) } }
+            }
             Spacer(Modifier.height(40.dp))
         }
     }
@@ -147,6 +173,37 @@ fun EntryScreen(model: AksModel, host: Host, nav: Nav, route: Route.Open) {
             else host.saveFile("$name.$format", MIME.getValue(format), model.exportWriter(listOf(e), format))
         },
     )
+    tidy?.let { r ->
+        AlertDialog(
+            onDismissRequest = { tidy = null },
+            title = { Text("Tidy up this text?") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    r.changes.forEach { Text("· $it", style = MaterialTheme.typography.bodyMedium) }
+                    Spacer(Modifier.height(12.dp))
+                    Text("Preview", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(r.text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 4.dp))
+                    Spacer(Modifier.height(8.dp))
+                    Text("Your words are not changed, only spacing, filler sounds and capitals. Hindi and Hinglish stay as you said them.",
+                        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            },
+            confirmButton = { TextButton(onClick = { body = r.text; tidy = null }) { Text("Use this") } },
+            dismissButton = { TextButton(onClick = { tidy = null }) { Text("Keep mine") } },
+        )
+    }
+    shareAsk?.let { kind ->
+        AlertDialog(
+            onDismissRequest = { shareAsk = null },
+            title = { Text(if (kind == "copy") "Copy this entry?" else "Share this entry?") },
+            text = { Text(if (kind == "copy") "The text goes to your phone's clipboard, where your keyboard and other apps may be able to read it. AKS marks it private, but can't control what they do."
+                else "The text will leave AKS and go to the app you pick, like ChatGPT, Claude or WhatsApp. From there, that app's privacy rules apply. Only the title and text are sent: no date, mood, tags or recording.") },
+            confirmButton = { TextButton(onClick = {
+                model.prefs.edit().putBoolean(PREF_SHARE_SEEN, true).apply(); shareAsk = null; doShare(kind)
+            }) { Text(if (kind == "copy") "Copy" else "Continue") } },
+            dismissButton = { TextButton(onClick = { shareAsk = null }) { Text("Cancel") } },
+        )
+    }
     when (confirm) {
         "delete" -> Confirm("Delete this entry?", "It will be removed from this phone, with any recording. This can't be undone.", "Delete",
             onYes = { confirm = null; model.delete(base.id); nav.back() }, onNo = { confirm = null })
@@ -154,6 +211,8 @@ fun EntryScreen(model: AksModel, host: Host, nav: Nav, route: Route.Open) {
             onYes = { confirm = null; model.removeAudio(base.id) }, onNo = { confirm = null })
     }
 }
+
+const val PREF_SHARE_SEEN = "share_notice_seen"
 
 val MIME = mapOf("pdf" to "application/pdf", "docx" to "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "txt" to "text/plain")
 
@@ -175,10 +234,10 @@ private fun AudioCard(e: Entry, playing: Boolean, progress: Float?, engineReady:
                 Spacer(Modifier.height(6.dp))
                 LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.tertiary)
             } else {
-                if (!engineReady) Text("To turn this into text, Aks needs its offline speech pack: one 29.5 MB download.", style = MaterialTheme.typography.labelMedium,
+                if (!engineReady) Text("This build of AKS is missing its offline speech engine, so it can't turn recordings into text.", style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 10.dp))
                 FlowRow(Modifier.padding(top = 4.dp)) {
-                    TextButton(onClick = { onConvert(false) }) { Text(if (engineReady) "Turn into text" else "Download speech pack") }
+                    if (engineReady) TextButton(onClick = { onConvert(false) }) { Text("Turn into text") }
                     if (engineReady) TextButton(onClick = { onConvert(true) }) { Text("Turn into text, delete audio") }
                     TextButton(onClick = onRemove) { Text("Delete audio", color = MaterialTheme.colorScheme.error) }
                 }

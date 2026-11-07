@@ -20,7 +20,7 @@ import androidx.compose.ui.unit.sp
 import app.aks.journal.R
 
 /**
- * "Bidri": named after the Bidar craft of silver inlaid in blackened metal. Aks means
+ * "Bidri": named after the Bidar craft of silver inlaid in blackened metal. AKS means
  * reflection, so the palette is metal and mirror: green-tinted black, zinc paper, and
  * silver (dark) or deep patina (light) as the single accent. No cream, no red record button.
  * Every text pair is checked to be >= 4.5:1 by scripts/check.py.

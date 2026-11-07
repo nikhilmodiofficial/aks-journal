@@ -28,20 +28,16 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import java.io.File
-import java.io.FileInputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * The phone's own on-device recogniser, fed from Aks's recording instead of the microphone.
+ * The phone's own on-device recogniser, fed from AKS's recording instead of the microphone.
  *
  * Android's recogniser is built for short commands and stops at a pause. Since Android 13 an app
  * can pass its own audio through a pipe (EXTRA_AUDIO_SOURCE) and ask for a segmented session, in
- * which "the recognition session will end when and only when the audio is closed". Aks therefore
+ * which "the recognition session will end when and only when the audio is closed". AKS therefore
  * keeps the microphone itself (so every word is recorded no matter what the recogniser does) and
  * streams a copy to the recogniser. If a recogniser ends early anyway, a new session is started on
  * the same stream; if it fails, [onFailed] tells the caller, and the recording is still complete.
@@ -174,11 +170,12 @@ object Tidy {
  * Shruti (Apache-2.0, Hindi + English + Hinglish) running as WebAssembly inside an invisible,
  * locked-down WebView. There is no JavaScript bridge into the app: the page can only exchange
  * strings over an origin-restricted message channel, it cannot navigate, and every request
- * other than the bundled engine files and the local model file is refused.
+ * other than the bundled engine files and the bundled model is refused.
+ *
+ * The model ships inside the APK (verified by checksum when the app is built), so AKS never
+ * downloads anything and needs no internet permission.
  */
 class ShrutiEngine(private val context: Context) {
-    val modelFile = File(File(context.filesDir, "models").apply { mkdirs() }, "shruti.cact")
-    private val main = Handler(Looper.getMainLooper())
     private val pending = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
     private val lock = Mutex()
     private var webView: WebView? = null
@@ -186,13 +183,11 @@ class ShrutiEngine(private val context: Context) {
     private var hello = CompletableDeferred<Unit>()
     private var loaded = false
 
-    val installed: Boolean get() {
-        if (!modelFile.isFile || modelFile.length() != MODEL_BYTES) return false
-        val prefs = context.getSharedPreferences("aks-engine", Context.MODE_PRIVATE)
-        val stamp = "${modelFile.length()}:${modelFile.lastModified()}"
-        if (prefs.getString("verified", "") == stamp) return true
-        return (sha256(modelFile) == MODEL_SHA256).also { if (it) prefs.edit().putString("verified", stamp).apply() }
-    }
+    /** Built in. False only if the APK was built without the model, which the build does not allow. */
+    val installed: Boolean by lazy { runCatching { context.assets.openFd(MODEL_ASSET).use { it.length == MODEL_BYTES } }.getOrDefault(false) }
+
+    /** The earlier version downloaded the model into app storage; that copy is no longer needed. */
+    fun removeOldDownload() { runCatching { File(File(context.filesDir, "models"), "shruti.cact").delete(); File(context.filesDir, "models").delete() } }
 
     /** Called by the activity; the page needs a window to run its worker. */
     @SuppressLint("SetJavaScriptEnabled")
@@ -201,14 +196,16 @@ class ShrutiEngine(private val context: Context) {
         val loader = WebViewAssetLoader.Builder().addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context)).build()
         view.settings.apply {
             javaScriptEnabled = true; allowFileAccess = false; allowContentAccess = false; domStorageEnabled = false
-            safeBrowsingEnabled = false; // Every request is already intercepted; Safe Browsing would contact Google. javaScriptCanOpenWindowsAutomatically = false; setSupportMultipleWindows(false)
+            safeBrowsingEnabled = false // Every request is already intercepted; Safe Browsing would contact Google.
+            javaScriptCanOpenWindowsAutomatically = false; setSupportMultipleWindows(false)
         }
         view.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse {
                 val u = r.url
                 val ours = r.method == "GET" && u.scheme == "https" && u.host == HOST
-                if (ours && u.path == "/model/shruti.cact" && modelFile.isFile)
-                    return WebResourceResponse("application/octet-stream", null, FileInputStream(modelFile))
+                if (ours && u.path == "/model/shruti.cact")
+                    return runCatching { WebResourceResponse("application/octet-stream", null, context.assets.open(MODEL_ASSET)) }.getOrNull()
+                        ?: WebResourceResponse("text/plain", "utf-8", 404, "Missing", emptyMap(), ByteArray(0).inputStream())
                 if (ours) loader.shouldInterceptRequest(u)?.let { return it }
                 return WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), ByteArray(0).inputStream())
             }
@@ -241,7 +238,7 @@ class ShrutiEngine(private val context: Context) {
 
     /** Transcribes 16 kHz mono audio in 25-second windows. [progress] gets 0..1. */
     suspend fun transcribe(pcm: FloatArray, progress: (Float) -> Unit = {}): String = lock.withLock {
-        check(installed) { "Install the offline speech pack in Settings first." }
+        check(installed) { "The offline speech engine is missing from this build of AKS." }
         withTimeout(20_000) { hello.await() }
         if (!loaded) {
             val r = request("init", JSONObject().put("type", "init").put("sha256", MODEL_SHA256).put("bytes", MODEL_BYTES), 90_000)
@@ -275,64 +272,12 @@ class ShrutiEngine(private val context: Context) {
         return Base64.encodeToString(buf.array(), Base64.NO_WRAP)
     }
 
-    /** One-time download from Hugging Face, size- and SHA-256-verified before it is used. */
-    suspend fun download(progress: (Float) -> Unit) = withContext(Dispatchers.IO) {
-        val temp = File(modelFile.parentFile, "shruti.part")
-        try {
-            val conn = open(URL(MODEL_URL))
-            try {
-                check(conn.responseCode in 200..299) { "Download failed (HTTP ${conn.responseCode})." }
-                val digest = MessageDigest.getInstance("SHA-256")
-                var loaded = 0L
-                conn.inputStream.use { input ->
-                    temp.outputStream().use { out ->
-                        val buf = ByteArray(64 * 1024)
-                        while (true) {
-                            val n = input.read(buf); if (n < 0) break
-                            loaded += n
-                            check(loaded <= MODEL_BYTES) { "The download is larger than expected." }
-                            digest.update(buf, 0, n); out.write(buf, 0, n)
-                            progress(loaded / MODEL_BYTES.toFloat())
-                        }
-                        out.fd.sync()
-                    }
-                }
-                val hash = digest.digest().joinToString("") { "%02x".format(it) }
-                check(loaded == MODEL_BYTES && hash == MODEL_SHA256) { "The download failed its integrity check." }
-            } finally { conn.disconnect() }
-            check(temp.renameTo(modelFile)) { "Could not save the speech pack." }
-        } finally { temp.delete() }
-    }
-
-    fun remove() { modelFile.delete(); loaded = false; main.post { webView?.reload() } }
-
-    private fun open(start: URL): HttpURLConnection {
-        var url = start
-        repeat(6) {
-            val host = url.host.lowercase()
-            val trusted = host == "huggingface.co" || host.endsWith(".huggingface.co") || host.endsWith(".hf.co")
-            check(url.protocol == "https" && trusted) { "The download redirected to an untrusted host." }
-            val c = (url.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 20_000; readTimeout = 45_000; instanceFollowRedirects = false
-            }
-            if (c.responseCode !in 300..399) return c
-            val next = c.getHeaderField("Location"); c.disconnect()
-            url = URL(url, checkNotNull(next) { "Invalid redirect." })
-        }
-        error("Too many redirects.")
-    }
-
-    private fun sha256(file: File): String {
-        val d = MessageDigest.getInstance("SHA-256")
-        file.inputStream().use { i -> val b = ByteArray(64 * 1024); while (true) { val n = i.read(b); if (n < 0) break; d.update(b, 0, n) } }
-        return d.digest().joinToString("") { "%02x".format(it) }
-    }
 
     companion object {
         const val HOST = "appassets.androidplatform.net"
-        // Pinned to a commit so the file can never change under us. Size and SHA-256 are taken from
-        // Hugging Face's own LFS listing for this file (api/models/udgamlabs/Shruti/tree/main, 2026-11-01).
-        const val MODEL_URL = "https://huggingface.co/udgamlabs/Shruti/resolve/ebf52e614065ce20e56affdab641f749a04511a5/shruti.cact?download=true"
+        // Bundled from udgamlabs/Shruti at commit ebf52e61 and checked against these at build time
+        // (app/build.gradle.kts); the worker checks the SHA-256 again before it loads the model.
+        const val MODEL_ASSET = "model/shruti.cact"
         const val MODEL_SHA256 = "b189e954aaed4a9fd41acbad3ac05e486381e96325b22a4c695b9ea5153d7065"
         const val MODEL_BYTES = 29_546_527L
         val ORIGIN: Uri = Uri.parse("https://$HOST")

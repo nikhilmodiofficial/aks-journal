@@ -35,7 +35,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
 /*
- * Aks's own small set of controls. Stock Material buttons, chips and the tab bar made the app
+ * AKS's own small set of controls. Stock Material buttons, chips and the tab bar made the app
  * read as "default Android"; these keep one shape (8 dp), hairline borders and quiet ink fills.
  */
 

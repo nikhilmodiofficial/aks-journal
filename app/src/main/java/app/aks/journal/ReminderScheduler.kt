@@ -103,8 +103,8 @@ object ReminderScheduler {
             val notification = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_menu_save)
                 .setContentTitle("A quiet moment to save your journal")
-                .setContentText("Your Aks entries are still on this device. Save a copy whenever you’re ready.")
-                .setStyle(NotificationCompat.BigTextStyle().bigText("Your Aks entries are still on this device. Open your journal to export a TXT, Word or PDF copy, or create an encrypted backup. Nothing is exported until you choose."))
+                .setContentText("Your AKS entries are still on this device. Save a copy whenever you’re ready.")
+                .setStyle(NotificationCompat.BigTextStyle().bigText("Your AKS entries are still on this device. Open your journal to export a TXT, Word or PDF copy, or create an encrypted backup. Nothing is exported until you choose."))
                 .setContentIntent(openPending)
                 .setAutoCancel(true)
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
@@ -181,7 +181,10 @@ object ReminderScheduler {
 
 class ExportReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        if (intent?.action == ACTION_REMIND) ReminderScheduler.onReminderFired(context)
+        when (intent?.action) {
+            ACTION_REMIND -> ReminderScheduler.onReminderFired(context)
+            Daily.ACTION -> Daily.onFired(context)
+        }
     }
 
     companion object { const val ACTION_REMIND = "app.aks.journal.EXPORT_REMINDER" }
@@ -192,7 +195,94 @@ class ReminderBootReceiver : BroadcastReceiver() {
         when (intent?.action) {
             Intent.ACTION_BOOT_COMPLETED,
             Intent.ACTION_TIME_CHANGED,
-            Intent.ACTION_TIMEZONE_CHANGED -> ReminderScheduler.scheduleStored(context)
+            Intent.ACTION_TIMEZONE_CHANGED -> { ReminderScheduler.scheduleStored(context); Daily.schedule(context) }
         }
+    }
+}
+
+/**
+ * The daily journaling reminder: one gentle notification at a time you choose. It never shows
+ * anything you wrote, and it stays quiet on days you have already written.
+ */
+object Daily {
+    private const val CHANNEL_ID = "aks-daily-reminder"
+    private const val ALARM_REQUEST = 6211
+    const val ACTION = "app.aks.journal.DAILY_REMINDER"
+
+    private fun prefs(context: Context) = ReminderScheduler.prefs(context)
+
+    fun json(context: Context): org.json.JSONObject = prefs(context).let { p ->
+        org.json.JSONObject().put("enabled", p.getBoolean("daily_enabled", false))
+            .put("hour", p.getInt("daily_hour", 21)).put("minute", p.getInt("daily_minute", 30))
+    }
+
+    fun save(context: Context, enabled: Boolean, hour: Int, minute: Int) {
+        require(hour in 0..23 && minute in 0..59) { "Reminder time is invalid." }
+        prefs(context).edit().putBoolean("daily_enabled", enabled).putInt("daily_hour", hour).putInt("daily_minute", minute).apply()
+        if (enabled) schedule(context) else cancel(context)
+    }
+
+    fun restore(context: Context, settings: org.json.JSONObject) {
+        val d = settings.optJSONObject("daily") ?: return
+        save(context, d.optBoolean("enabled", false), d.optInt("hour", 21).coerceIn(0, 23), d.optInt("minute", 30).coerceIn(0, 59))
+    }
+
+    /** Remembers only the date of your latest entry (never its content), so a written day stays quiet. */
+    fun markWritten(context: Context, entries: List<Entry>) {
+        val latest = entries.maxOfOrNull { it.createdAt } ?: return
+        val p = prefs(context)
+        if (p.getLong("daily_last_entry", 0L) != latest) p.edit().putLong("daily_last_entry", latest).apply()
+    }
+
+    fun nextAt(hour: Int, minute: Int, now: Long = System.currentTimeMillis()): Long = Calendar.getInstance().apply {
+        timeInMillis = now; set(Calendar.HOUR_OF_DAY, hour); set(Calendar.MINUTE, minute); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+        if (timeInMillis <= now) add(Calendar.DAY_OF_YEAR, 1)
+    }.timeInMillis
+
+    fun schedule(context: Context) {
+        val p = prefs(context)
+        if (!p.getBoolean("daily_enabled", false)) return
+        val alarms = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        // Inexact, like the backup reminder: no special alarm permission, may arrive a few minutes late.
+        alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, nextAt(p.getInt("daily_hour", 21), p.getInt("daily_minute", 30)), pending(context))
+    }
+
+    fun cancel(context: Context) = (context.getSystemService(Context.ALARM_SERVICE) as AlarmManager).cancel(pending(context))
+
+    private fun pending(context: Context) = PendingIntent.getBroadcast(
+        context, ALARM_REQUEST, Intent(context, ExportReminderReceiver::class.java).setAction(ACTION),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+
+    fun onFired(context: Context) {
+        val p = prefs(context)
+        if (!p.getBoolean("daily_enabled", false)) return
+        val last = p.getLong("daily_last_entry", 0L)
+        val today = Calendar.getInstance()
+        val wroteToday = last > 0 && Calendar.getInstance().apply { timeInMillis = last }.let {
+            it.get(Calendar.YEAR) == today.get(Calendar.YEAR) && it.get(Calendar.DAY_OF_YEAR) == today.get(Calendar.DAY_OF_YEAR)
+        }
+        if (!wroteToday && (Build.VERSION.SDK_INT < 33 || context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED)) {
+            if (Build.VERSION.SDK_INT >= 26) {
+                (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(
+                    NotificationChannel(CHANNEL_ID, "Daily journaling reminder", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                        description = "One quiet nudge a day, at the time you chose."; setShowBadge(false)
+                    })
+            }
+            val open = PendingIntent.getActivity(
+                context, 6212,
+                Intent(context, MainActivity::class.java).apply { flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val n = NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.ic_menu_edit)
+                .setContentTitle("A few quiet minutes for AKS?")
+                .setContentText("Write or speak what's on your mind today. It stays on this phone.")
+                .setContentIntent(open).setAutoCancel(true)
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT).build()
+            runCatching { NotificationManagerCompat.from(context).notify(6213, n) }
+        }
+        schedule(context)
     }
 }

@@ -74,7 +74,49 @@ object Search {
         return start.timeInMillis until end.timeInMillis
     }
 
-    data class Hit(val entry: Entry, val snippet: String)
+    /**
+     * One answer card. [highlight] marks the sentence that best answers the question, inside [snippet].
+     * [why]: "words" (your words appear), "meaning" (similar in meaning), "both", or "date".
+     */
+    data class Hit(val entry: Entry, val snippet: String, val highlight: IntRange? = null, val why: String = "words")
+
+    /** The question without date phrases and question words, in its original spelling, for meaning search. */
+    fun meaningText(query: String): String = Regex("[\\p{L}\\p{M}\\p{N}']+").findAll(query).map { it.value }
+        .filter { w -> fold(w.lowercase()).let { it !in stop && it !in dateWords } }.joinToString(" ")
+
+    /** A short excerpt of [text] around the sentence [focus] (offsets in [text]), with that sentence marked. */
+    fun evidence(text: String, focus: IntRange, width: Int = 240): Pair<String, IntRange?> {
+        if (text.isBlank()) return "" to null
+        val f = focus.first.coerceIn(0, text.length - 1)..focus.last.coerceIn(0, text.length - 1)
+        var from = f.first; var to = f.last + 1
+        // Grow by whole sentences either side while it fits.
+        val sentences = Passages.sentences(text)
+        val at = sentences.indexOfFirst { f.first in it || it.first >= f.first }.coerceAtLeast(0)
+        var lo = at; var hi = at
+        while (true) {
+            val grew = when {
+                lo > 0 && sentences[hi].last + 1 - sentences[lo - 1].first <= width -> { lo--; true }
+                hi < sentences.lastIndex && sentences[hi + 1].last + 1 - sentences[lo].first <= width -> { hi++; true }
+                else -> false
+            }
+            if (!grew) break
+        }
+        if (sentences.isNotEmpty()) { from = minOf(from, sentences[lo].first); to = maxOf(to, sentences[hi].last + 1) }
+        if (to - from > width + 80) { from = f.first; to = minOf(text.length, f.first + width) }
+        val raw = text.substring(from, to)
+        val prefix = if (from > 0) "…" else ""
+        val suffix = if (to < text.length) "…" else ""
+        val start = (f.first - from).coerceAtLeast(0) + prefix.length
+        val end = (minOf(f.last + 1, to) - from) + prefix.length
+        val flat = (prefix + raw + suffix).replace('\n', ' ')
+        return flat to (start until end).takeIf { end > start }
+    }
+
+    /** The sentence of [body] holding the first of [terms] (spelling-tolerant), if any. */
+    fun sentenceWith(body: String, terms: List<String>): IntRange? = Passages.sentences(body).firstOrNull { r ->
+        val norm = normalize(body.substring(r.first, r.last + 1)).split(' ')
+        terms.any { t -> norm.any { it.startsWith(t) } }
+    }
 
     /** Rank: more distinct terms matched first, title hits weigh more, then newest. */
     fun rank(entries: List<Entry>, terms: List<String>): List<Hit> = entries.map { e ->

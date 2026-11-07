@@ -93,7 +93,7 @@ class MainActivity : FragmentActivity(), Host {
     }
     private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val action = pendingMic; pendingMic = null
-        if (granted) action?.invoke() else model.notify("Aks needs the microphone to record. You can allow it in Android settings.")
+        if (granted) action?.invoke() else model.notify("AKS needs the microphone to record. You can allow it in Android settings.")
     }
     private val notifPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
@@ -134,7 +134,7 @@ class MainActivity : FragmentActivity(), Host {
         }, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         setContentView(root)
         ReminderScheduler.createChannel(this)
-        ReminderScheduler.scheduleStored(this)
+        ReminderScheduler.scheduleStored(this); Daily.schedule(this)
         if (savedInstanceState == null) handle(intent)
     }
 
@@ -155,7 +155,7 @@ class MainActivity : FragmentActivity(), Host {
         if (intent == null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         if (BuildConfig.DEBUG && DemoHooks.handle(this, model, intent)) return
         when (intent.action) {
-            // Only Aks's own tile knows the token, so no other app can make Aks start recording.
+            // Only AKS's own tile knows the token, so no other app can make AKS start recording.
             ACTION_RECORD -> if (intent.getStringExtra(EXTRA_TOKEN) == tileToken(this))
                 afterUnlock { withMicrophone { model.startVoiceNote(); if (model.capture.value != null) nav.go(Route.Capture) } }
             ACTION_WRITE -> afterUnlock { nav.go(Route.Open("new", Entry())) }
@@ -170,7 +170,7 @@ class MainActivity : FragmentActivity(), Host {
         super.onStart()
         val p = model.prefs
         val away = (SystemClock.elapsedRealtime() - stoppedAt) / 1000
-        // Coming back from a file picker Aks opened doesn't relock, unless you were gone over 10 minutes.
+        // Coming back from a file picker AKS opened doesn't relock, unless you were gone over 10 minutes.
         val excused = expectingReturn && away < 600
         if (p.getBoolean(PREF_LOCK, false) && stoppedAt > 0 && !excused && away >= p.getInt(PREF_LOCK_AFTER, 30)) locked.value = true
         expectingReturn = false
@@ -194,7 +194,7 @@ class MainActivity : FragmentActivity(), Host {
                 afterUnlockAction?.invoke(); afterUnlockAction = null
             }
             override fun onAuthenticationError(code: Int, msg: CharSequence) { authenticating = false }
-        }).authenticate(BiometricPrompt.PromptInfo.Builder().setTitle("Unlock Aks").setAllowedAuthenticators(BIOMETRIC_STRONG or DEVICE_CREDENTIAL).build())
+        }).authenticate(BiometricPrompt.PromptInfo.Builder().setTitle("Unlock AKS").setAllowedAuthenticators(BIOMETRIC_STRONG or DEVICE_CREDENTIAL).build())
     }
 
     // ---- Host -----------------------------------------------------------------------------
@@ -203,6 +203,19 @@ class MainActivity : FragmentActivity(), Host {
         pendingWrite = writer; expectingReturn = true; createDoc.launch(name to mime)
     }
     override fun pickBackup(onPicked: (Uri) -> Unit) { pendingPick = onPicked; expectingReturn = true; openDoc.launch(arrayOf("*/*")) }
+    override fun share(subject: String, text: String) {
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+        if (subject.isNotBlank()) send.putExtra(Intent.EXTRA_SUBJECT, subject)
+        expectingReturn = true
+        runCatching { startActivity(Intent.createChooser(send, "Share with")) }.onFailure { model.notify("No app on this phone can receive shared text.") }
+    }
+    override fun copy(text: String) {
+        val clip = android.content.ClipData.newPlainText("AKS entry", text)
+        // Hidden from the clipboard preview and from keyboards' clipboard suggestions that respect it.
+        clip.description.extras = android.os.PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+        (getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(clip)
+        if (Build.VERSION.SDK_INT < 33) model.notify("Copied.") // Android 13+ shows its own confirmation.
+    }
     override fun withMicrophone(action: () -> Unit) {
         // The "recording" notification needs notification permission on Android 13+; ask once, alongside the mic.
         val withNotice = { action(); askNotificationsOnce() }

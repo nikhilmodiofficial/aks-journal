@@ -63,19 +63,24 @@ class AksModel(app: Application) : AndroidViewModel(app) {
     /** Entry id -> transcription progress 0..1 while converting voice to text. */
     private val _converting = MutableStateFlow<Map<String, Float>>(emptyMap())
     val converting: StateFlow<Map<String, Float>> = _converting.asStateFlow()
-    private val _engineProgress = MutableStateFlow<Float?>(null)
-    val engineProgress: StateFlow<Float?> = _engineProgress.asStateFlow()
     private val _playing = MutableStateFlow<String?>(null)
     val playing: StateFlow<String?> = _playing.asStateFlow()
     private val _ready = MutableStateFlow(false)
     val ready: StateFlow<Boolean> = _ready.asStateFlow()
     private val messages = Channel<String>(Channel.BUFFERED)
     val message = messages.receiveAsFlow()
+    /** The offline speech engine is built into the app; this is false only for a broken build. */
     private val _engineInstalled = MutableStateFlow(false)
     val engineInstalledFlow: StateFlow<Boolean> = _engineInstalled.asStateFlow()
     var engineInstalled: Boolean
         get() = _engineInstalled.value
         private set(v) { _engineInstalled.value = v }
+
+    /** Meaning search, loaded from the APK in the background. Null until ready (or if it failed). */
+    @Volatile private var embedder: Embedder? = null
+    @Volatile private var vectorIndex: VectorIndex? = null
+    private val _meaningReady = MutableStateFlow(false)
+    val meaningReady: StateFlow<Boolean> = _meaningReady.asStateFlow()
     val dictationAvailable get() = runCatching { phone.available }.getOrDefault(false)
     /** "system" | "light" | "dark" */
     private val _theme = MutableStateFlow(prefs.getString(PREF_THEME, "system") ?: "system")
@@ -101,13 +106,15 @@ class AksModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 if (Legacy.hasLocalVault(ctx)) runCatching { Legacy.migrate(ctx, db, audio) }
-                    .onSuccess { if (it > 0) say("Moved $it entries from the earlier version of Aks.") }
-                    .onFailure { say("Some entries from the earlier version could not be moved yet. They are safe; Aks will try again next time.") }
+                    .onSuccess { if (it > 0) say("Moved $it entries from the earlier version of AKS.") }
+                    .onFailure { say("Some entries from the earlier version could not be moved yet. They are safe; AKS will try again next time.") }
+                engine.removeOldDownload()
                 engineInstalled = engine.installed
                 recoverOrphans()
                 reload()
+                loadMeaning()
             } catch (e: Exception) {
-                say("Aks could not open your journal on this phone (${e.javaClass.simpleName}). Restore from a backup in Settings if this keeps happening.")
+                say("AKS could not open your journal on this phone (${e.javaClass.simpleName}). Restore from a backup in Settings if this keeps happening.")
             } finally { _ready.value = true }
         }
         tts = TextToSpeech(ctx) {}
@@ -117,7 +124,57 @@ class AksModel(app: Application) : AndroidViewModel(app) {
     fun notify(text: String) = say(text)
     /** Navigation lives here so a rotation never drops you out of a recording. */
     val nav = Nav()
-    private suspend fun reload() { _entries.value = withContext(Dispatchers.IO) { db.all() } }
+    private suspend fun reload() { vectorIndex = null; _entries.value = withContext(Dispatchers.IO) { db.all() }; Daily.markWritten(ctx, _entries.value) }
+
+    // ---- Meaning search ------------------------------------------------------------------
+
+    private suspend fun loadMeaning() {
+        val e = runCatching {
+            val table = StaticTable.parse(ctx.assets.open(EMBED_TABLE).use { it.readBytes() })
+            val vocab = ctx.assets.open(EMBED_VOCAB).use { it.readBytes() }.toString(Charsets.UTF_8).split('\n')
+            Embedder(WordPiece(vocab), table, EMBED_VERSION)
+        }.getOrNull() ?: return
+        embedder = e
+        db.vectorOf = e::embed
+        db.indexer = { entry -> e.version to Passages.of(entry.title, entry.body) }
+        // Vectors for entries saved before this version, or while the model was loading.
+        write { db.dropOtherModels(e.version) }
+        for (id in db.unindexed(e.version)) write { db.reindex(id) }
+        vectorIndex = null
+        _meaningReady.value = true
+    }
+
+    /** All passage vectors, read from the encrypted database once and kept until the next change. */
+    private fun index(): VectorIndex? {
+        val e = embedder ?: return null
+        vectorIndex?.let { return it }
+        val stored = db.passages(e.version)
+        return VectorIndex(stored.map { it.entryId }, stored.map { it.start until it.end }, stored.map { Vectors.unpack(it.vector) }).also { vectorIndex = it }
+    }
+
+    /** The span of [e] a passage covers, as text: the title for start = -1. */
+    private fun passageText(e: Entry, span: IntRange): String =
+        if (span.first < 0) e.title else e.body.substring(span.first.coerceIn(0, e.body.length), (span.last + 1).coerceIn(0, e.body.length))
+
+    /** Evidence card for a meaning match: the passage, with its closest sentence marked. */
+    private fun meaningHit(e: Entry, span: IntRange, query: FloatArray, why: String): Search.Hit {
+        val emb = embedder
+        if (span.first < 0 || emb == null) {
+            val (snip, _) = Search.evidence(e.body, 0..0); return Search.Hit(e, snip, null, why)
+        }
+        val text = passageText(e, span)
+        val best = Passages.sentences(text).maxByOrNull { r -> emb.embed(text.substring(r.first, r.last + 1))?.let { Vectors.dot(it, query) } ?: -1f }
+        val focus = best?.let { (span.first + it.first)..(span.first + it.last) } ?: span
+        val (snip, hl) = Search.evidence(e.body, focus)
+        return Search.Hit(e, snip, hl, why)
+    }
+
+    /** Entries close in meaning to [id], for "Related" under an entry. Call off the main thread. */
+    fun related(id: String): List<Entry> {
+        val idx = index() ?: return emptyList()
+        val byId = _entries.value.associateBy { it.id }
+        return idx.related(id, RELATED_MIN).mapNotNull { byId[it.entryId] }
+    }
     private fun io(block: suspend () -> Unit) = viewModelScope.launch(Dispatchers.IO) {
         try { block() } catch (e: Exception) { say(e.message ?: "Something went wrong. Please try again.") }
     }
@@ -155,14 +212,64 @@ class AksModel(app: Application) : AndroidViewModel(app) {
 
     fun entry(id: String) = _entries.value.firstOrNull { it.id == id }
 
-    /** Ask and search: date phrases narrow the range, words must all appear (spelling-tolerant). Call off the main thread. */
-    fun find(query: String): List<Search.Hit> {
+    /**
+     * Ask and search. Date phrases narrow the range. Two searches then run and their rankings are
+     * fused: your words (spelling-tolerant, all must appear) and meaning (passages close to the
+     * question, even with no word in common). Every answer is your own text. Call off the main thread.
+     */
+    fun find(query: String, useMeaning: Boolean = true): List<Search.Hit> {
         val range = Search.dateRange(query); val terms = Search.terms(query)
         if (range == null && terms.isEmpty()) return emptyList()
         var list = _entries.value
         if (range != null) list = list.filter { it.createdAt in range }
-        if (terms.isNotEmpty()) { val ids = db.match(terms); list = list.filter { it.id in ids } }
-        return Search.rank(list, terms)
+        if (terms.isEmpty()) return list.map { e -> Search.Hit(e, Search.evidence(e.body, 0..0).first, null, "date") }
+        val byId = list.associateBy { it.id }
+        val ids = db.match(terms)
+        val words = Search.rank(list.filter { it.id in ids }, terms)
+        val qText = Search.meaningText(query)
+        val emb = embedder
+        val q = if (useMeaning && emb != null && qText.isNotBlank()) emb.embed(qText) else null
+        val meaning = if (q != null) index()?.search(q, SEARCH_MIN, 20) { it in byId }.orEmpty() else emptyList()
+        if (meaning.isEmpty()) return words.map { h -> wordsHit(h.entry, terms) }
+        // Weak meaning matches only count when nothing stronger was found.
+        val top = meaning.first().score
+        val kept = meaning.filter { it.score >= top * 0.7f }
+        val bySpan = kept.associateBy { it.entryId }
+        val wordIds = words.map { it.entry.id }.toSet()
+        return Fusion.fuse(listOf(words.map { it.entry.id }, kept.map { it.entryId })).mapNotNull { id ->
+            val e = byId[id] ?: return@mapNotNull null
+            val m = bySpan[id]
+            when {
+                m != null && id in wordIds -> wordsHit(e, terms).copy(why = "both")
+                m != null -> meaningHit(e, m.span, q!!, "meaning")
+                else -> wordsHit(e, terms)
+            }
+        }
+    }
+
+    private fun wordsHit(e: Entry, terms: List<String>): Search.Hit {
+        val focus = Search.sentenceWith(e.body, terms) ?: return Search.Hit(e, Search.snippet(e.body, terms), null, "words")
+        val (snip, hl) = Search.evidence(e.body, focus)
+        return Search.Hit(e, snip, hl, "words")
+    }
+
+    // ---- Search check: your own questions, scored on this phone --------------------------
+
+    data class CheckResult(val cases: Int, val wordsTop3: Int, val hybridTop3: Int, val misses: List<String>)
+
+    fun checks() = db.checks()
+    fun addCheck(question: String, entryId: String, done: () -> Unit) = io { write { db.addCheck(question, entryId) }; withContext(Dispatchers.Main) { done() } }
+    fun deleteCheck(id: Long, done: () -> Unit) = io { write { db.deleteCheck(id) }; withContext(Dispatchers.Main) { done() } }
+
+    /** Recall@3: how often the entry you expect is in the top three, words-only versus words + meaning. */
+    fun runChecks(): CheckResult {
+        val cases = db.checks()
+        var w = 0; var h = 0; val misses = ArrayList<String>()
+        for ((_, q, id) in cases) {
+            if (find(q, useMeaning = false).take(3).any { it.entry.id == id }) w++
+            if (find(q, useMeaning = true).take(3).any { it.entry.id == id }) h++ else misses += q
+        }
+        return CheckResult(cases.size, w, h, misses)
     }
 
     /** Saves typed changes. Stamped now, so if two saves race the later one always wins. */
@@ -201,6 +308,12 @@ class AksModel(app: Application) : AndroidViewModel(app) {
 
     // ---- Capture: voice note, or speak-to-text -------------------------------------------
 
+    // ---- Snapshot and sharing -----------------------------------------------------------
+
+    fun snapshot(): Snapshot = Insights.compute(_entries.value)
+
+    fun tidy(text: String) = Cleanup.suggest(text)
+
     fun startVoiceNote() {
         if (_capture.value != null) return
         runCatching { recorder = Recorder(ctx.cacheDir).also { it.start() } }
@@ -208,11 +321,11 @@ class AksModel(app: Application) : AndroidViewModel(app) {
             .onFailure { say(it.message ?: "Couldn't start the microphone. Another app may be using it.") }
     }
 
-    /** True when this phone can turn speech into text now: its own recogniser, or Aks's speech pack. */
+    /** True when this phone can turn speech into text now: its own recogniser, or the built-in engine. */
     val canSpeakToText get() = phone.available || engineInstalled
 
     /**
-     * Speak to text. Aks always records the audio itself, so nothing said is ever lost; the text comes
+     * Speak to text. AKS always records the audio itself, so nothing said is ever lost; the text comes
      * from the phone's recogniser (fed from that recording) or, failing that, from the speech pack.
      * Returns false, recording nothing, when neither exists, so the UI can offer the speech pack.
      */
@@ -324,7 +437,7 @@ class AksModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun transcribeNow(id: String, removeAudio: Boolean): Boolean {
-        check(engineInstalled) { "First download the speech pack in Settings › Speech (29.5 MB, once)." }
+        check(engineInstalled) { "The offline speech engine is missing from this build of AKS." }
         if (db.get(id) == null) return false
         val clip = audio.read(id) ?: error("This recording could not be read.")
         val tmp = File(ctx.cacheDir, "decode-$id")
@@ -378,17 +491,6 @@ class AksModel(app: Application) : AndroidViewModel(app) {
 
     fun stopSpeaking() { tts?.stop() }
 
-    // ---- Speech pack ---------------------------------------------------------------------
-
-    fun installEngine() = io {
-        if (_engineProgress.value != null) return@io
-        _engineProgress.value = 0f
-        try { engine.download { _engineProgress.value = it }; engineInstalled = engine.installed; say("Offline speech pack installed.") }
-        finally { _engineProgress.value = null }
-    }
-
-    fun removeEngine() { engine.remove(); engineInstalled = false }
-
     // ---- Export, backup, restore ---------------------------------------------------------
 
     /** [only] exports those exact entries (as on screen right now); null exports the whole journal. */
@@ -409,7 +511,7 @@ class AksModel(app: Application) : AndroidViewModel(app) {
     fun backupWriter(password: CharArray): (OutputStream) -> Unit = { out ->
         try {
             BackupCodec.Writer(out, password).use { w ->
-                w.settings(JSONObject().put("reminder", ReminderScheduler.reminderJson(ctx)))
+                w.settings(JSONObject().put("reminder", ReminderScheduler.reminderJson(ctx)).put("daily", Daily.json(ctx)))
                 for (e in db.all()) {
                     w.entry(BackupCodec.toJson(e))
                     if (e.hasAudio) {
@@ -446,7 +548,7 @@ class AksModel(app: Application) : AndroidViewModel(app) {
                 override fun audio(id: String, bytes: ByteArray) { audio.save(STAGE + id, bytes); withAudio += id; bytes.fill(0) }
             })
         } catch (e: Exception) { withAudio.forEach { audio.delete(STAGE + it) }; throw e }
-        settings?.let { runCatching { ReminderScheduler.restore(ctx, it) } }
+        settings?.let { runCatching { ReminderScheduler.restore(ctx, it) }; runCatching { Daily.restore(ctx, it) } }
         withAudio.forEach { audio.rename(STAGE + it, it) }
         staged.forEach { e -> db.save(if (e.hasAudio && e.id !in withAudio) e.copy(audioBytes = 0, audioMs = 0, audioMime = "") else e) }
         return staged.size
@@ -456,6 +558,13 @@ class AksModel(app: Application) : AndroidViewModel(app) {
 
     companion object {
         private const val STAGE = "stage-"
+        private const val EMBED_TABLE = "embed/potion-base-8m.aksv"
+        private const val EMBED_VOCAB = "embed/potion-base-8m.vocab"
+        /** Stored with every vector; a new model version re-indexes the journal by itself. */
+        private const val EMBED_VERSION = "potion-base-8m@bf8b0566/int8"
+        /** Cosine thresholds measured on potion-base-8M (see docs/meaning-search.md). */
+        const val SEARCH_MIN = 0.22f
+        const val RELATED_MIN = 0.33f
         private val HINGLISH = setOf("hai", "nahi", "kya", "main", "mai", "mera", "meri", "tha", "thi", "aur", "ki", "ka", "ke", "mein", "ko",
             "se", "hum", "kar", "raha", "rahi", "bhi", "toh", "to", "ye", "yeh", "vo", "voh", "aaj", "kal", "bahut", "accha", "acha", "lekin", "par").map(Search::fold).toSet()
 

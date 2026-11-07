@@ -95,7 +95,6 @@ private fun Toggle(checked: Boolean, onChange: (Boolean) -> Unit) = Switch(check
 fun SettingsScreen(model: AksModel, host: Host, nav: Nav) {
     val p = model.prefs
     val engineReady by model.engineInstalledFlow.collectAsState()
-    val download by model.engineProgress.collectAsState()
     val entries by model.entries.collectAsState()
     val storage = remember(entries) { model.storage() }
     var lock by remember { mutableStateOf(p.getBoolean(PREF_LOCK, false)) }
@@ -104,7 +103,6 @@ fun SettingsScreen(model: AksModel, host: Host, nav: Nav) {
     var password by remember { mutableStateOf<String?>(null) } // "backup" | "restore:<uri>"
     var restoreUri by remember { mutableStateOf<android.net.Uri?>(null) }
     var deleteAll by remember { mutableStateOf(false) }
-    var removePack by remember { mutableStateOf(false) }
     var exportOpen by remember { mutableStateOf(false) }
     val theme by model.themeMode.collectAsState()
 
@@ -123,8 +121,8 @@ fun SettingsScreen(model: AksModel, host: Host, nav: Nav) {
             Group("Speech") {
                 Line("Speak to text", when {
                     model.dictationAvailable -> "Uses your phone's own offline recogniser. Your voice is recorded too, so nothing is lost if it stops."
-                    engineReady -> "Uses Aks's speech pack, on this phone."
-                    else -> "Needs the speech pack below: your phone has no offline recogniser of its own."
+                    engineReady -> "Uses the speech engine built into AKS, on this phone."
+                    else -> "Not available on this phone. Voice notes still work."
                 })
                 if (model.dictationAvailable) {
                     var lang by remember { mutableStateOf(p.getString(PREF_SPEECH_LANG, "en-IN") ?: "en-IN") }
@@ -137,14 +135,8 @@ fun SettingsScreen(model: AksModel, host: Host, nav: Nav) {
                     }
                     Spacer(Modifier.height(8.dp))
                 }
-                Line("Offline speech pack", when {
-                    download != null -> "Downloading… ${(download!! * 100).toInt()}%"
-                    engineReady -> "Installed. Turns saved voice notes into text in Hindi, English and Hinglish, without internet."
-                    else -> "Turns saved voice notes into text without internet. One 29.5 MB download."
-                }) {
-                    if (download == null) TextButton(onClick = { if (engineReady) removePack = true else model.installEngine() }) { Text(if (engineReady) "Remove" else "Download") }
-                }
-                download?.let { LinearProgressIndicator(progress = { it }, modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.tertiary) }
+                Line("Built-in speech engine", if (engineReady) "Turns saved voice notes into text in Hindi, English and Hinglish. It is part of the app, so AKS never downloads anything."
+                    else "Missing from this build, so saved voice notes can't be turned into text.")
             }
             Group("Storage") {
                 Line("Recordings use ${AksModel.formatBytes(storage.audioBytes)}", "${AksModel.formatBytes(storage.freeBytes)} free on this phone. Turn recordings into text to free space.") {
@@ -155,22 +147,31 @@ fun SettingsScreen(model: AksModel, host: Host, nav: Nav) {
                 Line("Export as a document", "Choose which entries, then PDF, Word or text. To read or share; not for restoring.") {
                     TextButton(onClick = { exportOpen = true }) { Text("Export") }
                 }
-                Line("Encrypted backup", "Everything, with recordings, locked with a password. The only way to move Aks to a new phone.") {
+                Line("Encrypted backup", "Everything, with recordings, locked with a password. The only way to move AKS to a new phone.") {
                     TextButton(onClick = { password = "backup" }) { Text("Create") }
                 }
                 Line("Restore a backup", "Bring back entries from a backup file. Works with backups from the earlier version too.") {
                     TextButton(onClick = { host.pickBackup { restoreUri = it; password = "restore" } }) { Text("Restore") }
                 }
             }
+            DailyGroup(host)
             ReminderGroup(model, host)
+            Group("Your writing") {
+                Line("Snapshot", "Streaks, days written, words and moods, worked out on this phone each time you look.") {
+                    TextButton(onClick = { nav.go(Route.Insights) }) { Text("Open") }
+                }
+                Line("Search check", "Save questions with the entry each should find, and see how well Ask does. Stays on this phone.") {
+                    TextButton(onClick = { nav.go(Route.Checks) }) { Text("Open") }
+                }
+            }
             Group("Help") {
-                Line("How Aks works", "The short tour you saw on first launch.") { TextButton(onClick = { model.showTour(true) }) { Text("Show") } }
+                Line("How AKS works", "The short tour you saw on first launch.") { TextButton(onClick = { model.showTour(true) }) { Text("Show") } }
             }
             Group("Privacy") {
-                Line("App lock", "Ask for fingerprint or screen lock when Aks opens.") {
+                Line("App lock", "Ask for fingerprint or screen lock when AKS opens.") {
                     Toggle(lock) { want -> host.setAppLock(want) { ok -> lock = ok && want; p.edit().putBoolean(PREF_LOCK, lock).apply() } }
                 }
-                if (lock) Text("Lock again after leaving Aks", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 6.dp))
+                if (lock) Text("Lock again after leaving AKS", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 6.dp))
                 if (lock) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(0 to "Immediately", 30 to "30 seconds", 300 to "5 minutes").forEach { (s, label) ->
                         Pick(selected = lockAfter == s, onClick = { lockAfter = s; p.edit().putInt(PREF_LOCK_AFTER, s).apply() }, label = label)
@@ -179,31 +180,29 @@ fun SettingsScreen(model: AksModel, host: Host, nav: Nav) {
                 Line("Hide from screenshots", "Keeps your entries out of screenshots, screen recordings and the app switcher.") {
                     Toggle(secure) { secure = it; p.edit().putBoolean(PREF_SECURE, it).apply(); host.setScreenProtection(it) }
                 }
-                Line("Privacy and terms", "What Aks stores, and what it never does.") { TextButton(onClick = { nav.go(Route.Privacy) }) { Text("Read") } }
+                Line("Privacy and terms", "What AKS stores, and what it never does.") { TextButton(onClick = { nav.go(Route.Privacy) }) { Text("Read") } }
             }
             Group("Delete") {
                 Line("Delete everything", "All entries and recordings on this phone. This can't be undone.") {
                     TextButton(onClick = { deleteAll = true }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
                 }
             }
-            Text("Aks 1.0 · Nothing leaves this phone unless you export it.", style = MaterialTheme.typography.labelMedium,
+            Text("AKS ${app.aks.journal.BuildConfig.VERSION_NAME} · No internet access. Nothing leaves this phone unless you export or share it.", style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 24.dp))
         }
     }
 
     when (password) {
         "backup" -> PasswordDialog(create = true, onDismiss = { password = null }) { pw ->
-            password = null; host.saveFile("Aks-Backup-${stamp()}.aksbackup", "application/octet-stream", model.backupWriter(pw))
+            password = null; host.saveFile("AKS-Backup-${stamp()}.aksbackup", "application/octet-stream", model.backupWriter(pw))
         }
         "restore" -> PasswordDialog(create = false, onDismiss = { password = null; restoreUri = null }) { pw ->
             password = null; restoreUri?.let { model.restore(it, pw) }; restoreUri = null
         }
     }
-    if (removePack) Confirm("Remove the speech pack?", "Voice notes stay. Converting them to text will need the 29.5 MB download again.", "Remove",
-        onYes = { removePack = false; model.removeEngine() }, onNo = { removePack = false })
     if (exportOpen) ExportJournalDialog(model, onDismiss = { exportOpen = false }) { list, f ->
         exportOpen = false
-        host.saveFile("Aks-Journal-${stamp()}.$f", MIME.getValue(f), model.exportWriter(list, f))
+        host.saveFile("AKS-Journal-${stamp()}.$f", MIME.getValue(f), model.exportWriter(list, f))
     }
     if (deleteAll) DeleteAllDialog(onDismiss = { deleteAll = false }) { deleteAll = false; model.deleteEverything() }
 }
@@ -265,6 +264,25 @@ private fun ExportJournalDialog(model: AksModel, onDismiss: () -> Unit, onExport
 private fun stamp() = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(Date())
 
 @Composable
+private fun DailyGroup(host: Host) {
+    val ctx = LocalContext.current
+    val d = remember { app.aks.journal.Daily.json(ctx) }
+    var on by remember { mutableStateOf(d.optBoolean("enabled")) }
+    var hour by remember { mutableStateOf(d.optInt("hour", 21)) }
+    var minute by remember { mutableStateOf(d.optInt("minute", 30)) }
+    fun apply() { runCatching { app.aks.journal.Daily.save(ctx, on, hour, minute) }; if (on) host.askNotifications() }
+    Group("Daily reminder") {
+        Line("Remind me to write", if (on) "Every day at %02d:%02d. Skipped on days you've already written.".format(hour, minute)
+            else "Off. One quiet nudge a day, at a time you choose. It never shows what you wrote.") {
+            Toggle(on) { on = it; apply() }
+        }
+        if (on) Line("Time", "%02d:%02d".format(hour, minute)) {
+            TextButton(onClick = { TimePickerDialog(ctx, { _, h, m -> hour = h; minute = m; apply() }, hour, minute, true).show() }) { Text("Change") }
+        }
+    }
+}
+
+@Composable
 private fun ReminderGroup(model: AksModel, host: Host) {
     val ctx = LocalContext.current
     val r = remember { ReminderScheduler.reminderJson(ctx) }
@@ -315,7 +333,7 @@ private fun PasswordDialog(create: Boolean, onDismiss: () -> Unit, onOk: (CharAr
         title = { Text(if (create) "Protect your backup" else "Unlock backup") },
         text = {
             Column {
-                Text(if (create) "Aks can't recover this password. Without it, the backup can't be opened by anyone, including you."
+                Text(if (create) "AKS can't recover this password. Without it, the backup can't be opened by anyone, including you."
                     else "Enter the password used when the backup was made.", style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(12.dp))
                 val opts = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false)
@@ -352,7 +370,6 @@ fun StorageScreen(model: AksModel, nav: Nav) {
     val entries by model.entries.collectAsState()
     val converting by model.converting.collectAsState()
     val engineReady by model.engineInstalledFlow.collectAsState()
-    val download by model.engineProgress.collectAsState()
     val storage = remember(entries) { model.storage() }
     val voiceOnly = entries.filter { it.hasAudio && it.body.isBlank() }.sortedByDescending { it.audioBytes }
     val both = entries.filter { it.hasAudio && it.body.isNotBlank() }.sortedByDescending { it.audioBytes }
@@ -367,8 +384,7 @@ fun StorageScreen(model: AksModel, nav: Nav) {
                 Text("Text takes about 1% of the space audio does. Turning a recording into text keeps your words and frees the rest. Each recording is deleted only after its text is saved.",
                     style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(16.dp))
-                if (!engineReady) Notice(if (download != null) "Downloading the speech pack… ${(download!! * 100).toInt()}%" else "Turning recordings into text needs the speech pack: one 29.5 MB download, then it works offline.",
-                    if (download != null) null else "Download") { model.installEngine() }
+                if (!engineReady) Notice("This build of AKS is missing its speech engine, so recordings can't be turned into text here.")
                 else if (voiceOnly.isNotEmpty()) Button(onClick = { confirmAll = true }, enabled = converting.isEmpty(),
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary)) {
                     Text("Turn all ${voiceOnly.size} into text and delete the audio")
@@ -383,7 +399,7 @@ fun StorageScreen(model: AksModel, nav: Nav) {
         item { Spacer(Modifier.height(32.dp)) }
     }
     if (confirmAll) Confirm("Turn all into text?",
-        "Aks will turn ${voiceOnly.size} recordings into text on this phone and delete each recording once its text is saved. Recordings with no clear words are kept as they are. You can keep using Aks meanwhile.",
+        "AKS will turn ${voiceOnly.size} recordings into text on this phone and delete each recording once its text is saved. Recordings with no clear words are kept as they are. You can keep using AKS meanwhile.",
         "Turn all into text", onYes = { confirmAll = false; model.convertAllVoiceNotes() }, onNo = { confirmAll = false })
 }
 
@@ -409,15 +425,18 @@ fun PrivacyScreen(nav: Nav) {
         SubHeader("Privacy and terms", nav)
         Column(Modifier.padding(horizontal = 8.dp)) {
             listOf(
-                "Your journal stays on this phone" to "Entries live in an encrypted database and recordings in encrypted files, both in storage only Aks can read. The keys are held by Android's secure hardware. There is no account, no cloud sync, no analytics, no ads and no crash reporting.",
-                "The one download" to "If you choose to install the offline speech pack, Aks downloads one file (29.5 MB) from Hugging Face and checks its size and SHA-256 fingerprint before using it. Nothing about you is sent. After that, Aks works in airplane mode.",
-                "Speech recognition" to "Speak to text uses your phone's own on-device recogniser when it has one, fed from Aks's recording, or else Aks's speech pack. It never uses an online service. Aks keeps only the text, unless some words may be missing; then it keeps the recording too, so nothing you said is lost. Transcripts can contain mistakes.",
-                "Reading aloud" to "Aks only uses text-to-speech voices installed on the phone that need no internet.",
-                "Exports and backups" to "Exports are ordinary files saved where you choose; they are not encrypted. Backups are encrypted with your password (AES-256-GCM, PBKDF2 with 600,000 rounds). Aks cannot recover a forgotten password.",
-                "Deleting" to "You can delete one entry, one recording, or everything. Deleted data cannot be recovered unless you have a backup. Android's own cloud backup is switched off for Aks.",
-                "Not applicable" to "Aks has no website, cookies, payments, subscriptions, refunds, emails or user accounts, so policies for those do not apply. It is a personal tool and does not knowingly collect anyone's data, including children's.",
-                "Open-source parts" to "Newsreader and IBM Plex Sans typefaces (SIL Open Font License). Shruti speech model and engine by Udgam Labs (Apache 2.0). SQLCipher (BSD-style licence).",
-                "Terms" to "Aks is provided as is, without warranty. Keep a backup of anything you can't afford to lose.",
+                "Your journal stays on this phone" to "Entries live in an encrypted database and recordings in encrypted files, both in storage only AKS can read. The keys are held by Android's secure hardware. There is no account, no cloud sync, no analytics, no ads and no crash reporting.",
+                "No internet access" to "AKS does not have Android's internet permission, so it cannot send or receive anything over the network. You can check this in the app's permissions. Everything it needs, including its speech engine and search model, is inside the app.",
+                "Speech recognition" to "Speak to text uses your phone's own on-device recogniser when it has one (AKS asks for on-device only, never an online service), fed from AKS's recording, or else the speech engine built into AKS. AKS keeps only the text, unless some words may be missing; then it keeps the recording too, so nothing you said is lost. Transcripts can contain mistakes. Your keyboard is a separate app with its own privacy rules.",
+                "Ask, search and related entries" to "Searching by meaning uses a small model inside AKS that turns passages into numbers. Those numbers are stored in the same encrypted database as your entries. Answers are always your own words; nothing is generated.",
+                "Snapshot and reminders" to "Your writing snapshot is worked out on this phone each time you open it; nothing about how you use AKS is recorded or sent. The daily reminder stores only the time you chose and the date of your latest entry, so it can stay quiet on days you've written.",
+                "Sharing and copying" to "When you share or copy an entry, only its title and text go to the app you choose or to the clipboard. From there, that app's privacy rules apply. AKS never shares anything by itself.",
+                "Reading aloud" to "AKS only uses text-to-speech voices installed on the phone that need no internet.",
+                "Exports and backups" to "Exports are ordinary files saved where you choose; they are not encrypted. Backups are encrypted with your password (AES-256-GCM, PBKDF2 with 600,000 rounds). AKS cannot recover a forgotten password.",
+                "Deleting" to "You can delete one entry, one recording, or everything. Deleted data cannot be recovered unless you have a backup. Android's own cloud backup is switched off for AKS.",
+                "Not applicable" to "AKS has no website, cookies, payments, subscriptions, refunds, emails or user accounts, so policies for those do not apply. It is a personal tool and does not knowingly collect anyone's data, including children's.",
+                "Open-source parts" to "Newsreader and IBM Plex Sans typefaces (SIL Open Font License). Shruti speech model and engine by Udgam Labs (Apache 2.0). potion-base-8M embedding model by MinishLab (MIT). SQLCipher (BSD-style licence).",
+                "Terms" to "AKS is provided as is, without warranty. Keep a backup of anything you can't afford to lose.",
             ).forEach { (h, t) ->
                 Text(h, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 20.dp, bottom = 4.dp))
                 Text(t, style = MaterialTheme.typography.bodyMedium)

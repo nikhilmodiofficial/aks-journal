@@ -21,12 +21,12 @@ class RecordingService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "Recording", NotificationManager.IMPORTANCE_LOW).apply {
-            description = "Shown while Aks is recording"; setShowBadge(false)
+            description = "Shown while AKS is recording"; setShowBadge(false)
         })
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val notification = Notification.Builder(this, CHANNEL)
-            .setSmallIcon(R.drawable.ic_tile_mic).setContentTitle("Aks is recording")
+            .setSmallIcon(R.drawable.ic_tile_mic).setContentTitle("AKS is recording")
             .setContentText("Tap to return and save.").setContentIntent(open).setOngoing(true)
             .setVisibility(Notification.VISIBILITY_PRIVATE).build()
         runCatching { startForeground(1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) }.onFailure { stopSelf() }

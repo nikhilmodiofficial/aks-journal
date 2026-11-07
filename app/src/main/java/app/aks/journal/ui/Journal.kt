@@ -173,7 +173,7 @@ fun AskScreen(model: AksModel, nav: Nav) {
         item {
             Header(nav)
             Text("Ask your journal", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(top = 12.dp))
-            Text("Type a word, a name or a time, like 'board', 'kal' or 'last week'. Aks shows only what you wrote; it never makes anything up.",
+            Text("Ask in your own words, like 'when did I feel stuck at work' or 'pichhle hafte family'. AKS shows only what you wrote, with the closest sentence marked. It never makes anything up.",
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp, bottom = 16.dp))
             SearchField(query, { query = it }, "e.g. kaam, last week, March")
             if (query.isBlank()) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 14.dp)) {
@@ -184,14 +184,31 @@ fun AskScreen(model: AksModel, nav: Nav) {
             Text(if (hits.isEmpty()) "Nothing found. Try one simpler word." else "${hits.size} entries", style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 20.dp, bottom = 4.dp))
         }
-        items(hits, key = { it.entry.id }) { hit ->
-            Column(Modifier.fillMaxWidth().clickable { nav.go(Route.Open(hit.entry.id)) }.padding(vertical = 14.dp)) {
-                Text(DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(hit.entry.createdAt)), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(hit.entry.heading, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 2.dp))
-                if (hit.snippet.isNotBlank()) Text(hit.snippet, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 4.dp))
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-        }
+        items(hits, key = { it.entry.id }) { hit -> EvidenceCard(hit) { nav.go(Route.Open(hit.entry.id)) } }
         item { Spacer(Modifier.height(24.dp)) }
     }
+}
+
+
+/** One answer: when you wrote it, why it matched, and your own words with the closest sentence marked. */
+@Composable
+fun EvidenceCard(hit: Search.Hit, onClick: () -> Unit) {
+    val c = MaterialTheme.colorScheme
+    val why = when (hit.why) { "both" -> "Your words, close in meaning"; "meaning" -> "Close in meaning"; "date" -> "From that time"; else -> "Your words" }
+    Column(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 14.dp)) {
+        Text("${DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(hit.entry.createdAt))}  ·  $why",
+            style = MaterialTheme.typography.labelMedium, color = c.onSurfaceVariant)
+        Text(hit.entry.heading, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 2.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (hit.snippet.isNotBlank()) {
+            val text = androidx.compose.ui.text.buildAnnotatedString {
+                append(hit.snippet)
+                hit.highlight?.takeIf { it.first >= 0 && it.last < hit.snippet.length }?.let { r ->
+                    addStyle(androidx.compose.ui.text.SpanStyle(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                        background = c.tertiary.copy(alpha = 0.14f)), r.first, r.last + 1)
+                }
+            }
+            Text(text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 4.dp))
+        }
+    }
+    HorizontalDivider(color = c.outlineVariant)
 }
