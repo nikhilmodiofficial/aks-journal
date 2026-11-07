@@ -129,10 +129,13 @@ fun SettingsScreen(model: AksModel, host: Host, nav: Nav) {
                     Text("I mostly speak", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("en-IN" to "English", "hi-IN" to "हिन्दी / Hinglish").forEach { (k, label) ->
+                        listOf("en-IN" to "English / Hinglish", "hi-IN" to "हिन्दी").forEach { (k, label) ->
                             Pick(selected = lang == k, onClick = { lang = k; p.edit().putString(PREF_SPEECH_LANG, k).apply() }, label = label)
                         }
                     }
+                    Text(if (lang == "hi-IN") "Writes in Devanagari (हिन्दी). Needs your phone's offline Hindi speech pack; without it, AKS's own engine takes over and words appear a few sentences at a time."
+                        else "Writes in Roman letters, so Hinglish like \"kal meeting thi\" stays as you say it. Best for live typing and for search.",
+                        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
                     Spacer(Modifier.height(8.dp))
                 }
                 Line("Built-in speech engine", if (engineReady) "Turns saved voice notes into text in Hindi, English and Hinglish. It is part of the app, so AKS never downloads anything."
