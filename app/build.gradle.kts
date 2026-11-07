@@ -190,7 +190,7 @@ fun convertEmbeddings(safetensors: ByteArray, tokenizerJson: ByteArray, binOut: 
         val q = ByteArray(rows * dims)
         for (r in 0 until rows) {
             var max = 0f
-            for (d in 0 until dims) max = maxOf(max, kotlin.math.abs(buf.getFloat(start + (r * dims + d) * 4)))
+            for (d in 0 until dims) max = maxOf(max, Math.abs(buf.getFloat(start + (r * dims + d) * 4)))
             val scale = if (max == 0f) 1f else max / 127f
             scales.putFloat(scale)
             for (d in 0 until dims) q[r * dims + d] = Math.round(buf.getFloat(start + (r * dims + d) * 4) / scale).coerceIn(-127, 127).toByte()
