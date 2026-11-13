@@ -9,6 +9,9 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.speech.RecognitionListener
+import android.speech.RecognitionSupport
+import android.speech.RecognitionSupportCallback
+import androidx.annotation.RequiresApi
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Base64
@@ -48,8 +51,34 @@ class PhoneTranscriber(private val context: Context) {
     var language = "en-IN"
     var onPartial: (String) -> Unit = {}
     var onSegment: (String) -> Unit = {}
-    /** The recogniser gave up for good; the argument says why, in words the person can act on. */
-    var onFailed: (String) -> Unit = {}
+    /**
+     * The recogniser gave up for good. [why] is in words the person can act on; [languageMissing]
+     * is true when only the chosen language was the problem, so dictation can carry on in English.
+     */
+    var onFailed: (why: String, languageMissing: Boolean) -> Unit = { _, _ -> }
+
+    /**
+     * Languages this phone can recognise fully offline right now, or null when Android can't tell
+     * (before Android 13, or the recogniser didn't answer). Asks Android only; nothing is downloaded.
+     */
+    suspend fun installedLanguages(): List<String>? {
+        if (Build.VERSION.SDK_INT < 33 || !available) return null
+        return withContext(Dispatchers.Main) { kotlinx.coroutines.withTimeoutOrNull(3_000) { askInstalled() } }
+    }
+
+    @RequiresApi(33)
+    private suspend fun askInstalled(): List<String>? = kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+        val probe = runCatching { SpeechRecognizer.createOnDeviceSpeechRecognizer(context) }.getOrNull()
+        if (probe == null) { cont.resumeWith(Result.success(null)); return@suspendCancellableCoroutine }
+        fun done(v: List<String>?) { runCatching { probe.destroy() }; if (cont.isActive) cont.resumeWith(Result.success(v)) }
+        cont.invokeOnCancellation { main.post { runCatching { probe.destroy() } } }
+        runCatching {
+            probe.checkRecognitionSupport(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH), context.mainExecutor, object : RecognitionSupportCallback {
+                override fun onSupportResult(support: RecognitionSupport) = done(support.installedOnDeviceLanguages.toList())
+                override fun onError(error: Int) = done(null)
+            })
+        }.onFailure { done(null) }
+    }
 
     private val main = Handler(Looper.getMainLooper())
     private val queue = java.util.concurrent.LinkedBlockingQueue<ByteArray>()
@@ -119,7 +148,7 @@ class PhoneTranscriber(private val context: Context) {
                         error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> again()
                         // Busy, client or service hiccups are often momentary: retry a few times before giving up.
                         error in TRANSIENT && ++hiccups <= 3 -> main.postDelayed({ if (running) session() }, 300L * hiccups)
-                        else -> { running = false; queue.offer(ByteArray(0)); ended.complete(Unit); teardown(); onFailed(reason(error)) }
+                        else -> { running = false; queue.offer(ByteArray(0)); ended.complete(Unit); teardown(); onFailed(reason(error), error == 12 || error == 13) }
                     }
                 }
                 override fun onReadyForSpeech(params: Bundle?) = Unit
@@ -155,7 +184,7 @@ class PhoneTranscriber(private val context: Context) {
 
     private fun again() {
         if (!running) return
-        if (++restarts > 200) { running = false; onFailed("it ran for a very long time"); return }
+        if (++restarts > 200) { running = false; onFailed("it ran for a very long time", false); return }
         main.post { if (running) session() }
     }
 
@@ -300,5 +329,29 @@ class ShrutiEngine(private val context: Context) {
         const val MODEL_SHA256 = "b189e954aaed4a9fd41acbad3ac05e486381e96325b22a4c695b9ea5153d7065"
         const val MODEL_BYTES = 29_546_527L
         val ORIGIN: Uri = Uri.parse("https://$HOST")
+    }
+}
+
+/**
+ * Which language to dictate in. The person's choice when the phone has it offline; otherwise the
+ * best English the phone has, so live typing keeps working instead of falling back to slow chunks.
+ * Pure logic, unit-tested.
+ */
+object SpeechLanguages {
+    const val ENGLISH = "en-IN"
+
+    private fun norm(tag: String) = tag.replace('_', '-').lowercase(java.util.Locale.ROOT)
+    private fun lang(tag: String) = norm(tag).substringBefore('-')
+
+    /** True when [installed] has any variant of [language] (for example "hi" matches "hi-IN"). */
+    fun has(installed: List<String>?, language: String) = installed.orEmpty().any { lang(it) == lang(language) }
+
+    fun pick(wanted: String, installed: List<String>?): String {
+        if (installed.isNullOrEmpty()) return if (lang(wanted) == "en") wanted else ENGLISH
+        installed.firstOrNull { norm(it) == norm(wanted) }?.let { return it }
+        installed.firstOrNull { lang(it) == lang(wanted) }?.let { return it }
+        installed.firstOrNull { norm(it) == norm(ENGLISH) }?.let { return it }
+        installed.firstOrNull { lang(it) == "en" }?.let { return it }
+        return wanted
     }
 }

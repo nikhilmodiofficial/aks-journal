@@ -82,6 +82,15 @@ class AksModel(app: Application) : AndroidViewModel(app) {
     private val _meaningReady = MutableStateFlow(false)
     val meaningReady: StateFlow<Boolean> = _meaningReady.asStateFlow()
     val dictationAvailable get() = runCatching { phone.available }.getOrDefault(false)
+
+    /** Languages the phone can dictate offline; null until known, or when Android can't say. */
+    private val _speechLanguages = MutableStateFlow<List<String>?>(null)
+    val speechLanguages: StateFlow<List<String>?> = _speechLanguages.asStateFlow()
+
+    /** Re-reads which offline speech packs the phone has (they can be added in Android settings at any time). */
+    fun refreshSpeechLanguages() = viewModelScope.launch {
+        runCatching { phone.installedLanguages() }.getOrNull()?.let { _speechLanguages.value = it }
+    }
     /** "system" | "light" | "dark" */
     private val _theme = MutableStateFlow(prefs.getString(PREF_THEME, "system") ?: "system")
     val themeMode: StateFlow<String> = _theme.asStateFlow()
@@ -112,6 +121,7 @@ class AksModel(app: Application) : AndroidViewModel(app) {
                 engineInstalled = engine.installed
                 recoverOrphans()
                 reload()
+                withContext(Dispatchers.Main) { refreshSpeechLanguages() }
                 loadMeaning()
             } catch (e: Exception) {
                 say("AKS could not open your journal on this phone (${e.javaClass.simpleName}). Restore from a backup in Settings if this keeps happening.")
@@ -338,10 +348,11 @@ class AksModel(app: Application) : AndroidViewModel(app) {
         RecordingService.start(ctx)
         if (phone.available) {
             _capture.value = Capture(CaptureMode.SpeakToText, engine = "Live typing, on this phone")
-            phone.language = prefs.getString(PREF_SPEECH_LANG, "en-IN") ?: "en-IN"
+            // Never start in a language the phone can't do offline: that is what made typing slow.
+            phone.language = SpeechLanguages.pick(prefs.getString(PREF_SPEECH_LANG, SpeechLanguages.ENGLISH) ?: SpeechLanguages.ENGLISH, _speechLanguages.value)
             phone.onPartial = { p -> _capture.update { it?.copy(partial = p) } }
             phone.onSegment = { t -> _capture.update { it?.copy(text = Tidy.join(it.text, t), partial = "") } }
-            phone.onFailed = { why -> phoneFailed(why) }
+            phone.onFailed = { why, languageMissing -> phoneFailed(why, languageMissing) }
             phone.start()
             rec.onPcm = phone::feed
             watchSilence(rec)
@@ -350,8 +361,16 @@ class AksModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** The phone's recogniser gave up mid-way. The recording never stopped; carry on quietly. */
-    private fun phoneFailed(why: String) {
+    private fun phoneFailed(why: String, languageMissing: Boolean = false) {
         val rec = recorder ?: return
+        // Only the language was missing: keep live typing, in English, rather than slow chunks.
+        if (languageMissing && !phone.language.startsWith("en")) {
+            phone.language = SpeechLanguages.pick(SpeechLanguages.ENGLISH, _speechLanguages.value)
+            phone.start()
+            _capture.update { it?.copy(engine = "Live typing in English. This phone has no offline Hindi pack yet.") }
+            refreshSpeechLanguages()
+            return
+        }
         rec.onPcm = null
         if (engineInstalled) {
             useSpeechPack(rec, switching = true)
