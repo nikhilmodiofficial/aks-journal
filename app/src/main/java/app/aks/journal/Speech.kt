@@ -277,10 +277,10 @@ class TinyAsrEngine(private val context: Context) {
 
     companion object {
         const val MODEL_TAG = "tinyasr-c2e03f26"
-        const val EN_ASSET = "tinyasr/en-ru-uk.tzf.gz"
-        const val HI_ASSET = "tinyasr/hi-mr-ur.tzf.gz"
-        const val VAD_ASSET = "tinyasr/silero_vad.onnx.gz"
-        const val PARA_ASSET = "tinyasr/tinypar.tpar.gz"
+        const val EN_ASSET = "tinyasr/en-ru-uk.tzf.tpack"
+        const val HI_ASSET = "tinyasr/hi-mr-ur.tzf.tpack"
+        const val VAD_ASSET = "tinyasr/silero_vad.onnx.tpack"
+        const val PARA_ASSET = "tinyasr/tinypar.tpar.tpack"
         const val EN_BYTES = 33_400_935L
         const val HI_BYTES = 31_845_599L
         const val VAD_BYTES = 1_936_861L

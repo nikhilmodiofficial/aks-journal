@@ -62,7 +62,7 @@ android {
     kotlin { compilerOptions { jvmTarget.set(JvmTarget.JVM_17) } }
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
     // Models are read straight out of the APK, so they must not be compressed.
-    androidResources { noCompress += listOf("gz", "aksv") }
+    androidResources { noCompress += listOf("tpack", "aksv") }
     sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/aksModels").get().asFile)
     testOptions { unitTests.isReturnDefaultValues = true }
 }
@@ -101,14 +101,15 @@ val tinyAsrFiles = mapOf(
     "tinypar.tpar.gz" to ("32979b5bb15f2d83da7d5de3a78cd2c402d41011" to 714_848),
 )
 
-/** TinyASR speech models (Apache-2.0, Telegram / dkaraush) + Silero VAD (MIT), bundled at build time. */
+/** TinyASR speech models (Apache-2.0, Telegram / dkaraush) + Silero VAD (MIT), bundled at build time.
+ * Stored with a .tpack suffix (still gzipped bytes) because Android's aapt2 strips or ignores .gz assets. */
 val bundleTinyAsrModels by tasks.registering {
-    outputs.files(tinyAsrFiles.keys.map { modelsDir.map { d -> d.file("tinyasr/$it") } })
+    outputs.files(tinyAsrFiles.keys.map { modelsDir.map { d -> d.file("tinyasr/${it.removeSuffix(".gz")}.tpack") } })
     doLast {
         val dir = modelsDir.get().dir("tinyasr").asFile.apply { mkdirs() }
         tinyAsrFiles.forEach { (name, expected) ->
             val (blobSha, size) = expected
-            val target = dir.resolve(name)
+            val target = dir.resolve("${name.removeSuffix(".gz")}.tpack")
             if (target.isFile && target.length() == size.toLong() && gitBlobSha(target.readBytes()) == blobSha) return@forEach
             val bytes = fetch("https://raw.githubusercontent.com/dkaraush/tinyasr/$tinyAsrCommit/models/$name")
             check(bytes.size == size && gitBlobSha(bytes) == blobSha) { "TinyASR $name checksum mismatch" }

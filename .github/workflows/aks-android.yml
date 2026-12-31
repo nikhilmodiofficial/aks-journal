@@ -128,16 +128,16 @@ jobs:
           # The speech and meaning models + native TinyASR lib are inside the APK, models stored uncompressed.
           LIST=$(unzip -lv "$APK")
           for f in \
-            assets/tinyasr/en-ru-uk.tzf.gz \
-            assets/tinyasr/hi-mr-ur.tzf.gz \
-            assets/tinyasr/silero_vad.onnx.gz \
-            assets/tinyasr/tinypar.tpar.gz \
+            assets/tinyasr/en-ru-uk.tzf.tpack \
+            assets/tinyasr/hi-mr-ur.tzf.tpack \
+            assets/tinyasr/silero_vad.onnx.tpack \
+            assets/tinyasr/tinypar.tpar.tpack \
             assets/embed/potion-base-8m.aksv \
             assets/embed/potion-base-8m.vocab \
             lib/arm64-v8a/libtinyasr_jni.so; do
             case "$LIST" in *"$f"*) ;; *) echo "::error title=Missing asset::$f is not in the APK"; exit 1 ;; esac
           done
-          echo "$LIST" | awk '/assets\/tinyasr\/.*\.gz/ { found = 1; if ($2 != "Stored") bad = 1 } END { exit (found && !bad) ? 0 : 1 }' \
+          echo "$LIST" | awk '/assets\/tinyasr\/.*\.tpack/ { found = 1; if ($2 != "Stored") bad = 1 } END { exit (found && !bad) ? 0 : 1 }' \
             || { echo "::error::TinyASR model assets must be stored uncompressed"; exit 1; }
           cp "$APK" aks.apk && sha256sum aks.apk | tee aks.apk.sha256
 
