@@ -26,7 +26,6 @@ android {
         targetSdk = 35
         versionCode = 4
         versionName = "1.2.0"
-        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
 
     externalNativeBuild {
@@ -46,7 +45,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        }
         release {
+            ndk { abiFilters += listOf("arm64-v8a") }
             isMinifyEnabled = true
             isShrinkResources = true
             isDebuggable = false
@@ -99,6 +102,7 @@ val tinyAsrFiles = mapOf(
     "hi-mr-ur.tzf.gz" to ("27176a4e7ca0cb5f1b4fe709a5c60c257c372aeb" to 31_845_599),
     "silero_vad.onnx.gz" to ("a7c248644718ed29544de783889463a292995045" to 1_936_861),
     "tinypar.tpar.gz" to ("32979b5bb15f2d83da7d5de3a78cd2c402d41011" to 714_848),
+    "tinylid.bin.gz" to ("80dfd7679551ab9c2e8e4319e77810aeadea3dd8" to 3_878_012),
 )
 
 /** TinyASR speech models (Apache-2.0, Telegram / dkaraush) + Silero VAD (MIT), bundled at build time.

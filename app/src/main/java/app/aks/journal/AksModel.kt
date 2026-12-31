@@ -109,6 +109,9 @@ class AksModel(app: Application) : AndroidViewModel(app) {
                     .onFailure { say("Some entries from the earlier version could not be moved yet. They are safe; AKS will try again next time.") }
                 engine.removeOldDownload()
                 engineInstalled = engine.installed
+                if (engineInstalled) {
+                    viewModelScope.launch(Dispatchers.IO) { engine.prewarm(chosenSpeechLang()) }
+                }
                 recoverOrphans()
                 reload()
                 loadMeaning()

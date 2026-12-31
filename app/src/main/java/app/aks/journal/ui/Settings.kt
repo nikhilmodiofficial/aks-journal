@@ -130,12 +130,12 @@ fun SettingsScreen(model: AksModel, host: Host, nav: Nav) {
                             Pick(selected = lang == k, onClick = { lang = k; p.edit().putString(PREF_SPEECH_LANG, k).apply() }, label = label)
                         }
                     }
-                    Text(if (lang == "hi-IN") "Uses the bundled TinyASR Hindi model (Devanagari). Used for both live speak-to-text and saved voice notes."
-                        else "Uses the bundled TinyASR English model. Used for both live speak-to-text and saved voice notes.",
+                    Text(if (lang == "hi-IN") "Used for live speak-to-text (Devanagari). Saved voice notes automatically detect English vs Hindi."
+                        else "Used for live speak-to-text. Saved voice notes automatically detect English vs Hindi.",
                         style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
                     Spacer(Modifier.height(8.dp))
                 }
-                Line("Built-in TinyASR engine", if (engineReady) "Both English and Hindi TinyASR models plus Silero VAD are bundled inside AKS, so it never downloads anything."
+                Line("Built-in TinyASR engine", if (engineReady) "English and Hindi TinyASR models, TinyLID language detection, Silero VAD and TinyPar are bundled inside AKS, so it never downloads anything."
                     else "Missing from this build, so saved voice notes can't be turned into text.")
             }
             Group("Storage") {

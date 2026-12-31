@@ -7,6 +7,7 @@
 #include <string.h>
 #include <time.h>
 #include "tinyasr.h"
+#include "tinylid.h"
 
 static double monotonic_clock(void) {
     struct timespec ts;
@@ -36,6 +37,21 @@ static int pin_to_big_cores(void) {
     }
     if (big > 0) sched_setaffinity(0, sizeof set, &set);
     return big;
+}
+
+static uint8_t *read_all_file(const char *path, size_t *out_len) {
+    FILE *f = fopen(path, "rb");
+    if (f == NULL) return NULL;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
+    long sz = ftell(f);
+    if (sz <= 0 || fseek(f, 0, SEEK_SET) != 0) { fclose(f); return NULL; }
+    uint8_t *buf = (uint8_t *)malloc((size_t)sz);
+    if (buf == NULL) { fclose(f); return NULL; }
+    size_t got = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    if (got != (size_t)sz) { free(buf); return NULL; }
+    *out_len = got;
+    return buf;
 }
 
 static void throw_illegal_state(JNIEnv *env, const char *msg) {
@@ -224,4 +240,75 @@ Java_app_aks_journal_TinyAsrNative_nativeFileFree(
     (void)env;
     (void)cls;
     tinyasr_file_free((tinyasr_file *)(uintptr_t)fileHandle);
+}
+
+JNIEXPORT jlong JNICALL
+Java_app_aks_journal_TinyAsrNative_nativeLidLoadFile(
+    JNIEnv *env, jclass cls, jstring lidPath, jstring vadPath
+) {
+    (void)cls;
+    if (lidPath == NULL) {
+        throw_illegal_state(env, "TinyLID model path is null");
+        return 0;
+    }
+    const char *lp = (*env)->GetStringUTFChars(env, lidPath, NULL);
+    const char *vp = vadPath ? (*env)->GetStringUTFChars(env, vadPath, NULL) : NULL;
+
+    size_t lid_len = 0, vad_len = 0;
+    uint8_t *lid_buf = read_all_file(lp, &lid_len);
+    uint8_t *vad_buf = vp ? read_all_file(vp, &vad_len) : NULL;
+
+    (*env)->ReleaseStringUTFChars(env, lidPath, lp);
+    if (vp != NULL) (*env)->ReleaseStringUTFChars(env, vadPath, vp);
+
+    if (lid_buf == NULL) {
+        free(vad_buf);
+        throw_illegal_state(env, "Could not read tinylid.bin");
+        return 0;
+    }
+
+    TinylidModel *m = tinylid_load(lid_buf, lid_len);
+    free(lid_buf);
+    if (m != NULL && vad_buf != NULL) {
+        tinylid_set_vad(m, vad_buf, vad_len);
+    }
+    free(vad_buf);
+
+    if (m == NULL) {
+        throw_illegal_state(env, "Failed to parse tinylid.bin");
+        return 0;
+    }
+
+    int big = pin_to_big_cores();
+    tinylid_set_threads(m, big > 0 ? (uint32_t)big : 2);
+    return (jlong)(uintptr_t)m;
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_app_aks_journal_TinyAsrNative_nativeLidDetect(
+    JNIEnv *env, jclass cls, jlong lidHandle, jfloatArray pcm, jint len, jstring candidatesStr
+) {
+    (void)cls;
+    TinylidModel *m = (TinylidModel *)(uintptr_t)lidHandle;
+    if (m == NULL || pcm == NULL || len <= 0) return NULL;
+    const char *cand = candidatesStr ? (*env)->GetStringUTFChars(env, candidatesStr, NULL) : NULL;
+    jfloat *buf = (*env)->GetFloatArrayElements(env, pcm, NULL);
+    if (buf == NULL) {
+        if (cand != NULL) (*env)->ReleaseStringUTFChars(env, candidatesStr, cand);
+        return NULL;
+    }
+    char lang_out[32] = {0};
+    float prob = 0.0f;
+    int32_t rc = tinylid_detect(m, buf, (size_t)len, cand, lang_out, sizeof lang_out, &prob);
+    (*env)->ReleaseFloatArrayElements(env, pcm, buf, JNI_ABORT);
+    if (cand != NULL) (*env)->ReleaseStringUTFChars(env, candidatesStr, cand);
+    if (rc != 1 || lang_out[0] == '\0' || prob < 0.35f) return NULL;
+    return to_utf8_bytes(env, lang_out);
+}
+
+JNIEXPORT void JNICALL
+Java_app_aks_journal_TinyAsrNative_nativeLidFree(JNIEnv *env, jclass cls, jlong lidHandle) {
+    (void)env;
+    (void)cls;
+    tinylid_free((TinylidModel *)(uintptr_t)lidHandle);
 }

@@ -48,7 +48,18 @@ jobs:
           yes | sdkmanager --licenses >/dev/null || true
           sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools" "ndk;27.2.12479018" "cmake;3.22.1"
 
+      - name: Cache native TinyASR static libraries
+        id: tinyasr-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            app/src/main/cpp/prebuilt
+            app/src/main/cpp/include
+            .tinyasr-host
+          key: tinyasr-native-v2-c2e03f26442ab2e4b9e14c3919a85eede2f86d84
+
       - name: Build native TinyASR static libraries
+        if: steps.tinyasr-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           rustup update stable
@@ -60,6 +71,9 @@ jobs:
           git clone --filter=blob:none --no-checkout https://github.com/dkaraush/tinyasr.git "$TMP/tinyasr"
           git -C "$TMP/tinyasr" checkout c2e03f26442ab2e4b9e14c3919a85eede2f86d84
           cd "$TMP/tinyasr"
+          # Host library for end-to-end transcription smoke test in CI
+          cargo build --release --features c-api
+          # Android ARM64 (release + debug) and x86_64 (debug emulator)
           CC_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android31-clang" \
           AR_aarch64_linux_android="$TOOLCHAIN/llvm-ar" \
           CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$TOOLCHAIN/aarch64-linux-android31-clang" \
@@ -70,10 +84,12 @@ jobs:
           cargo build --release --features c-api --target x86_64-linux-android
           mkdir -p "$GITHUB_WORKSPACE/app/src/main/cpp/prebuilt/arm64-v8a" \
                    "$GITHUB_WORKSPACE/app/src/main/cpp/prebuilt/x86_64" \
-                   "$GITHUB_WORKSPACE/app/src/main/cpp/include"
+                   "$GITHUB_WORKSPACE/app/src/main/cpp/include" \
+                   "$GITHUB_WORKSPACE/.tinyasr-host"
+          cp target/release/libtinyasr.a "$GITHUB_WORKSPACE/.tinyasr-host/"
           cp target/aarch64-linux-android/release/libtinyasr.a "$GITHUB_WORKSPACE/app/src/main/cpp/prebuilt/arm64-v8a/"
           cp target/x86_64-linux-android/release/libtinyasr.a "$GITHUB_WORKSPACE/app/src/main/cpp/prebuilt/x86_64/"
-          cp include/tinyasr.h "$GITHUB_WORKSPACE/app/src/main/cpp/include/"
+          cp include/tinyasr.h include/tinylid.h "$GITHUB_WORKSPACE/app/src/main/cpp/include/"
 
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
@@ -113,6 +129,24 @@ jobs:
           print("::error title=Build errors::" + text.replace("%", "%25").replace("\r", "").replace("\n", "%0A"))
           PY
 
+      - name: End-to-end TinyASR and TinyLID audio transcription test
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y -qq espeak-ng >/dev/null
+          TMP=$(mktemp -d)
+          MODELS=app/build/generated/aksModels/tinyasr
+          gzip -dc "$MODELS/en-ru-uk.tzf.tpack" > "$TMP/en-ru-uk.tzf"
+          gzip -dc "$MODELS/hi-mr-ur.tzf.tpack" > "$TMP/hi-mr-ur.tzf"
+          gzip -dc "$MODELS/silero_vad.onnx.tpack" > "$TMP/silero_vad.onnx"
+          gzip -dc "$MODELS/tinypar.tpar.tpack" > "$TMP/tinypar.tpar"
+          gzip -dc "$MODELS/tinylid.bin.tpack" > "$TMP/tinylid.bin"
+          espeak-ng -v en -s 145 -w "$TMP/en.wav" "Hello world. This is a test of my private journal."
+          espeak-ng -v hi -s 140 -w "$TMP/hi.wav" "नमस्ते दुनिया, यह मेरा निजी जर्नल है।"
+          ffmpeg -y -loglevel error -i "$TMP/en.wav" -ar 16000 -ac 1 -f s16le "$TMP/en.pcm"
+          ffmpeg -y -loglevel error -i "$TMP/hi.wav" -ar 16000 -ac 1 -f s16le "$TMP/hi.pcm"
+          cc -O2 -Iapp/src/main/cpp/include scripts/test_tinyasr_e2e.c .tinyasr-host/libtinyasr.a -lm -lpthread -ldl -o "$TMP/test_e2e"
+          "$TMP/test_e2e" "$TMP/en-ru-uk.tzf" "$TMP/hi-mr-ur.tzf" "$TMP/silero_vad.onnx" "$TMP/tinypar.tpar" "$TMP/tinylid.bin" "$TMP/en.pcm" "$TMP/hi.pcm"
+
       - name: Verify APK
         run: |
           set -euo pipefail
@@ -125,18 +159,23 @@ jobs:
           if grep -Eq "android.permission.(INTERNET|ACCESS_NETWORK_STATE|ACCESS_WIFI_STATE)" <<< "$PERMS"; then
             echo "::error title=Network permission::The APK requests network access. AKS must not."; exit 1
           fi
-          # The speech and meaning models + native TinyASR lib are inside the APK, models stored uncompressed.
+          # The speech and meaning models + ARM64 TinyASR lib are inside the APK, models stored uncompressed.
           LIST=$(unzip -lv "$APK")
           for f in \
             assets/tinyasr/en-ru-uk.tzf.tpack \
             assets/tinyasr/hi-mr-ur.tzf.tpack \
             assets/tinyasr/silero_vad.onnx.tpack \
             assets/tinyasr/tinypar.tpar.tpack \
+            assets/tinyasr/tinylid.bin.tpack \
             assets/embed/potion-base-8m.aksv \
             assets/embed/potion-base-8m.vocab \
             lib/arm64-v8a/libtinyasr_jni.so; do
             case "$LIST" in *"$f"*) ;; *) echo "::error title=Missing asset::$f is not in the APK"; exit 1 ;; esac
           done
+          # Release APK must be ARM64-only (no x86_64 emulator bloat).
+          if echo "$LIST" | grep -q "lib/x86_64/"; then
+            echo "::error title=ABI bloat::Release APK must not contain x86_64 libraries"; exit 1
+          fi
           echo "$LIST" | awk '/assets\/tinyasr\/.*\.tpack/ { found = 1; if ($2 != "Stored") bad = 1 } END { exit (found && !bad) ? 0 : 1 }' \
             || { echo "::error::TinyASR model assets must be stored uncompressed"; exit 1; }
           cp "$APK" aks.apk && sha256sum aks.apk | tee aks.apk.sha256
@@ -167,6 +206,15 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+      - name: Cache native TinyASR static libraries
+        id: tinyasr-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            app/src/main/cpp/prebuilt
+            app/src/main/cpp/include
+            .tinyasr-host
+          key: tinyasr-native-v2-c2e03f26442ab2e4b9e14c3919a85eede2f86d84
       # Uses the runner's preinstalled Android SDK, as the emulator action expects.
       - name: Install NDK, CMake and build TinyASR native libs
         run: |
@@ -174,6 +222,10 @@ jobs:
           BIN="$ANDROID_HOME/cmdline-tools/latest/bin"
           yes | "$BIN/sdkmanager" --licenses >/dev/null || true
           "$BIN/sdkmanager" "ndk;27.2.12479018" "cmake;3.22.1" >/dev/null
+          if [ -f "app/src/main/cpp/prebuilt/x86_64/libtinyasr.a" ] && [ -f "app/src/main/cpp/include/tinylid.h" ]; then
+            echo "Using cached TinyASR native libraries."
+            exit 0
+          fi
           rustup update stable
           rustup default stable
           rustup target add aarch64-linux-android x86_64-linux-android
@@ -196,7 +248,7 @@ jobs:
                    "$GITHUB_WORKSPACE/app/src/main/cpp/include"
           cp target/aarch64-linux-android/release/libtinyasr.a "$GITHUB_WORKSPACE/app/src/main/cpp/prebuilt/arm64-v8a/"
           cp target/x86_64-linux-android/release/libtinyasr.a "$GITHUB_WORKSPACE/app/src/main/cpp/prebuilt/x86_64/"
-          cp include/tinyasr.h "$GITHUB_WORKSPACE/app/src/main/cpp/include/"
+          cp include/tinyasr.h include/tinylid.h "$GITHUB_WORKSPACE/app/src/main/cpp/include/"
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           gradle-version: "8.14.6"

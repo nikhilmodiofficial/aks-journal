@@ -1,5 +1,6 @@
 package app.aks.journal
 
+import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -28,5 +29,20 @@ class SpeechLanguagesTest {
         assertTrue(SpeechLanguages.has(listOf("en-IN", "hi-IN"), "hi"))
         assertFalse(SpeechLanguages.has(listOf("en-IN"), "hi"))
         assertFalse(SpeechLanguages.has(null, "hi"))
+    }
+
+    @Test fun formatsTinyAsrWordsAndParagraphs() {
+        val words = JSONArray(
+            """[
+                {"text":"Hello,","join":false},
+                {"text":"world.","join":false},
+                {"text":"\n\n","join":true},
+                {"text":"Second","join":false},
+                {"text":"paragraph.","join":false}
+            ]"""
+        )
+        assertEquals("Hello, world.\n\nSecond paragraph.", TinyAsrEngine.formatWords(words))
+        assertEquals("", TinyAsrEngine.formatWords(null))
+        assertEquals("", TinyAsrEngine.formatWords(JSONArray()))
     }
 }
