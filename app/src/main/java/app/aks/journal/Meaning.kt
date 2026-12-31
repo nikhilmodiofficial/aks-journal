@@ -117,11 +117,14 @@ class StaticTable(val rows: Int, val dims: Int, private val scales: FloatArray, 
 
     companion object {
         fun parse(bytes: ByteArray): StaticTable {
-            val b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            val raw = if (bytes.size >= 6 && bytes[0] == 0xFD.toByte() && bytes[1] == 0x37.toByte() && bytes[2] == 0x7A.toByte() && bytes[3] == 0x58.toByte()) {
+                org.tukaani.xz.XZInputStream(bytes.inputStream()).use { it.readBytes() }
+            } else bytes
+            val b = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
             val magic = ByteArray(4).also { b.get(it) }
             require(String(magic, Charsets.US_ASCII) == "AKSV" && b.int == 1) { "Unknown embedding file" }
             val rows = b.int; val dims = b.int
-            require(rows > 0 && dims > 0 && bytes.size == 16 + rows * 4 + rows * dims) { "Embedding file is damaged" }
+            require(rows > 0 && dims > 0 && raw.size == 16 + rows * 4 + rows * dims) { "Embedding file is damaged" }
             val scales = FloatArray(rows) { b.float }
             val weights = ByteArray(rows * dims).also { b.get(it) }
             return StaticTable(rows, dims, scales, weights)
