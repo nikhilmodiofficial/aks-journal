@@ -56,7 +56,7 @@ jobs:
             app/src/main/cpp/prebuilt
             app/src/main/cpp/include
             .tinyasr-host
-          key: tinyasr-native-v2-c2e03f26442ab2e4b9e14c3919a85eede2f86d84
+          key: tinyasr-all-v3-c2e03f26442ab2e4b9e14c3919a85eede2f86d84
 
       - name: Build native TinyASR static libraries
         if: steps.tinyasr-cache.outputs.cache-hit != 'true'
@@ -132,7 +132,7 @@ jobs:
       - name: End-to-end TinyASR and TinyLID audio transcription test
         run: |
           set -euo pipefail
-          sudo apt-get update -qq && sudo apt-get install -y -qq espeak-ng >/dev/null
+          sudo apt-get update -qq && sudo apt-get install -y -qq espeak-ng ffmpeg >/dev/null
           TMP=$(mktemp -d)
           MODELS=app/build/generated/aksModels/tinyasr
           gzip -dc "$MODELS/en-ru-uk.tzf.tpack" > "$TMP/en-ru-uk.tzf"
@@ -213,7 +213,6 @@ jobs:
           path: |
             app/src/main/cpp/prebuilt
             app/src/main/cpp/include
-            .tinyasr-host
           key: tinyasr-native-v2-c2e03f26442ab2e4b9e14c3919a85eede2f86d84
       # Uses the runner's preinstalled Android SDK, as the emulator action expects.
       - name: Install NDK, CMake and build TinyASR native libs
