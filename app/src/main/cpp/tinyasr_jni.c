@@ -1,0 +1,227 @@
+#define _GNU_SOURCE
+#include <jni.h>
+#include <sched.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include "tinyasr.h"
+
+static double monotonic_clock(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
+static int pin_to_big_cores(void) {
+    int cap[CPU_SETSIZE];
+    int n = 0, max = 0, big = 0;
+    for (; n < CPU_SETSIZE; n++) {
+        char path[64];
+        snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpu_capacity", n);
+        FILE *f = fopen(path, "r");
+        if (f == NULL) break;
+        if (fscanf(f, "%d", &cap[n]) != 1) cap[n] = 0;
+        fclose(f);
+        if (cap[n] > max) max = cap[n];
+    }
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    for (int i = 0; i < n; i++) {
+        if (max > 0 && cap[i] * 10 >= max * 9) {
+            CPU_SET(i, &set);
+            big++;
+        }
+    }
+    if (big > 0) sched_setaffinity(0, sizeof set, &set);
+    return big;
+}
+
+static void throw_illegal_state(JNIEnv *env, const char *msg) {
+    jclass cls = (*env)->FindClass(env, "java/lang/IllegalStateException");
+    if (cls != NULL) {
+        (*env)->ThrowNew(env, cls, (msg && msg[0]) ? msg : "TinyASR native error");
+    }
+}
+
+static jbyteArray to_utf8_bytes(JNIEnv *env, const char *s) {
+    if (s == NULL) return NULL;
+    size_t len = strlen(s);
+    jbyteArray out = (*env)->NewByteArray(env, (jsize)len);
+    if (out != NULL && len > 0) {
+        (*env)->SetByteArrayRegion(env, out, 0, (jsize)len, (const jbyte *)s);
+    }
+    return out;
+}
+
+JNIEXPORT jlong JNICALL
+Java_app_aks_journal_TinyAsrNative_nativeLoadFile(
+    JNIEnv *env, jclass cls, jstring asrPath, jstring vadPath, jstring paraPath
+) {
+    (void)cls;
+    if (asrPath == NULL || vadPath == NULL) {
+        throw_illegal_state(env, "Model path is null");
+        return 0;
+    }
+    const char *asr = (*env)->GetStringUTFChars(env, asrPath, NULL);
+    const char *vad = (*env)->GetStringUTFChars(env, vadPath, NULL);
+    const char *para = paraPath ? (*env)->GetStringUTFChars(env, paraPath, NULL) : NULL;
+
+    char err[512] = {0};
+    tinyasr_models *m = tinyasr_load_file(asr, vad, err, sizeof err);
+    if (m != NULL && para != NULL && para[0] != '\0') {
+        char para_err[512] = {0};
+        tinyasr_set_para_file(m, para, para_err, sizeof para_err);
+    }
+
+    (*env)->ReleaseStringUTFChars(env, asrPath, asr);
+    (*env)->ReleaseStringUTFChars(env, vadPath, vad);
+    if (para != NULL) (*env)->ReleaseStringUTFChars(env, paraPath, para);
+
+    if (m == NULL) {
+        throw_illegal_state(env, err);
+        return 0;
+    }
+
+    int big = pin_to_big_cores();
+    tinyasr_set_threads(m, big > 0 ? (uint32_t)big : 2);
+    return (jlong)(uintptr_t)m;
+}
+
+JNIEXPORT void JNICALL
+Java_app_aks_journal_TinyAsrNative_nativeFree(JNIEnv *env, jclass cls, jlong handle) {
+    (void)env;
+    (void)cls;
+    tinyasr_free((tinyasr_models *)(uintptr_t)handle);
+}
+
+JNIEXPORT jlong JNICALL
+Java_app_aks_journal_TinyAsrNative_nativeSessionNew(
+    JNIEnv *env, jclass cls, jlong modelHandle, jstring langStr, jint beam, jboolean lowCpu
+) {
+    (void)cls;
+    tinyasr_models *m = (tinyasr_models *)(uintptr_t)modelHandle;
+    if (m == NULL || langStr == NULL) {
+        throw_illegal_state(env, "TinyASR model not loaded");
+        return 0;
+    }
+    const char *lang = (*env)->GetStringUTFChars(env, langStr, NULL);
+    char err[512] = {0};
+    tinyasr_session *s = tinyasr_session_new(
+        m, lang, monotonic_clock, (uint32_t)(beam < 0 ? 0 : beam), lowCpu ? 1 : 0, err, sizeof err
+    );
+    (*env)->ReleaseStringUTFChars(env, langStr, lang);
+    if (s == NULL) {
+        throw_illegal_state(env, err);
+        return 0;
+    }
+    return (jlong)(uintptr_t)s;
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_app_aks_journal_TinyAsrNative_nativeSessionPush(
+    JNIEnv *env, jclass cls, jlong sessionHandle, jfloatArray pcm, jint len
+) {
+    (void)cls;
+    tinyasr_session *s = (tinyasr_session *)(uintptr_t)sessionHandle;
+    if (s == NULL || pcm == NULL || len <= 0) return NULL;
+    jfloat *buf = (*env)->GetFloatArrayElements(env, pcm, NULL);
+    if (buf == NULL) return NULL;
+    const char *json = tinyasr_session_push(s, buf, (size_t)len);
+    (*env)->ReleaseFloatArrayElements(env, pcm, buf, JNI_ABORT);
+    return to_utf8_bytes(env, json);
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_app_aks_journal_TinyAsrNative_nativeSessionFinish(
+    JNIEnv *env, jclass cls, jlong sessionHandle
+) {
+    (void)cls;
+    tinyasr_session *s = (tinyasr_session *)(uintptr_t)sessionHandle;
+    if (s == NULL) return NULL;
+    const char *json = tinyasr_session_finish(s);
+    return to_utf8_bytes(env, json);
+}
+
+JNIEXPORT void JNICALL
+Java_app_aks_journal_TinyAsrNative_nativeSessionFree(
+    JNIEnv *env, jclass cls, jlong sessionHandle
+) {
+    (void)env;
+    (void)cls;
+    tinyasr_session_free((tinyasr_session *)(uintptr_t)sessionHandle);
+}
+
+JNIEXPORT jlong JNICALL
+Java_app_aks_journal_TinyAsrNative_nativeFileNew(
+    JNIEnv *env, jclass cls, jlong modelHandle, jstring langStr, jint beam
+) {
+    (void)cls;
+    tinyasr_models *m = (tinyasr_models *)(uintptr_t)modelHandle;
+    if (m == NULL || langStr == NULL) {
+        throw_illegal_state(env, "TinyASR model not loaded");
+        return 0;
+    }
+    const char *lang = (*env)->GetStringUTFChars(env, langStr, NULL);
+    char err[512] = {0};
+    tinyasr_file *f = tinyasr_file_new(
+        m, lang, (uint32_t)(beam < 0 ? 0 : beam), err, sizeof err
+    );
+    (*env)->ReleaseStringUTFChars(env, langStr, lang);
+    if (f == NULL) {
+        throw_illegal_state(env, err);
+        return 0;
+    }
+    return (jlong)(uintptr_t)f;
+}
+
+JNIEXPORT void JNICALL
+Java_app_aks_journal_TinyAsrNative_nativeFilePush(
+    JNIEnv *env, jclass cls, jlong fileHandle, jfloatArray pcm, jint offset, jint len
+) {
+    (void)cls;
+    tinyasr_file *f = (tinyasr_file *)(uintptr_t)fileHandle;
+    if (f == NULL || pcm == NULL || offset < 0 || len <= 0) return;
+    jfloat *buf = (*env)->GetFloatArrayElements(env, pcm, NULL);
+    if (buf == NULL) return;
+    tinyasr_file_push(f, buf + offset, (size_t)len);
+    (*env)->ReleaseFloatArrayElements(env, pcm, buf, JNI_ABORT);
+}
+
+JNIEXPORT void JNICALL
+Java_app_aks_journal_TinyAsrNative_nativeFileFinish(
+    JNIEnv *env, jclass cls, jlong fileHandle
+) {
+    (void)cls;
+    tinyasr_file_finish((tinyasr_file *)(uintptr_t)fileHandle);
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_app_aks_journal_TinyAsrNative_nativeFileNext(
+    JNIEnv *env, jclass cls, jlong fileHandle
+) {
+    (void)cls;
+    tinyasr_file *f = (tinyasr_file *)(uintptr_t)fileHandle;
+    if (f == NULL) return NULL;
+    const char *json = tinyasr_file_next(f);
+    return to_utf8_bytes(env, json);
+}
+
+JNIEXPORT jfloat JNICALL
+Java_app_aks_journal_TinyAsrNative_nativeFileProgress(
+    JNIEnv *env, jclass cls, jlong fileHandle
+) {
+    (void)env;
+    (void)cls;
+    return tinyasr_file_progress((tinyasr_file *)(uintptr_t)fileHandle);
+}
+
+JNIEXPORT void JNICALL
+Java_app_aks_journal_TinyAsrNative_nativeFileFree(
+    JNIEnv *env, jclass cls, jlong fileHandle
+) {
+    (void)env;
+    (void)cls;
+    tinyasr_file_free((tinyasr_file *)(uintptr_t)fileHandle);
+}

@@ -7,11 +7,9 @@ import android.speech.tts.TextToSpeech
 import app.aks.journal.ui.Nav
 import app.aks.journal.ui.PREF_THEME
 import app.aks.journal.ui.PREF_SPEECH_LANG
-import kotlinx.coroutines.delay
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -48,11 +46,8 @@ class AksModel(app: Application) : AndroidViewModel(app) {
     private val db by lazy { JournalDb(ctx) }
     private val audio = AudioStore(ctx)
     val prefs = ReminderScheduler.prefs(ctx)
-    val engine = ShrutiEngine(ctx)
-    private val phone = PhoneTranscriber(ctx)
+    val engine = TinyAsrEngine(ctx)
     private var recorder: Recorder? = null
-    private var chunks = Channel<ShortArray>(Channel.UNLIMITED)
-    private var chunkJob: Job? = null
     private var tts: TextToSpeech? = null
     private val player = Player()
 
@@ -69,7 +64,7 @@ class AksModel(app: Application) : AndroidViewModel(app) {
     val ready: StateFlow<Boolean> = _ready.asStateFlow()
     private val messages = Channel<String>(Channel.BUFFERED)
     val message = messages.receiveAsFlow()
-    /** The offline speech engine is built into the app; this is false only for a broken build. */
+    /** The offline TinyASR engine is built into the app; this is false only for a broken build. */
     private val _engineInstalled = MutableStateFlow(false)
     val engineInstalledFlow: StateFlow<Boolean> = _engineInstalled.asStateFlow()
     var engineInstalled: Boolean
@@ -81,16 +76,11 @@ class AksModel(app: Application) : AndroidViewModel(app) {
     @Volatile private var vectorIndex: VectorIndex? = null
     private val _meaningReady = MutableStateFlow(false)
     val meaningReady: StateFlow<Boolean> = _meaningReady.asStateFlow()
-    val dictationAvailable get() = runCatching { phone.available }.getOrDefault(false)
 
-    /** Languages the phone can dictate offline; null until known, or when Android can't say. */
-    private val _speechLanguages = MutableStateFlow<List<String>?>(null)
+    /** Languages TinyASR has bundled offline inside the APK. */
+    private val _speechLanguages = MutableStateFlow<List<String>?>(SpeechLanguages.BUNDLED)
     val speechLanguages: StateFlow<List<String>?> = _speechLanguages.asStateFlow()
 
-    /** Re-reads which offline speech packs the phone has (they can be added in Android settings at any time). */
-    fun refreshSpeechLanguages() = viewModelScope.launch {
-        runCatching { phone.installedLanguages() }.getOrNull()?.let { _speechLanguages.value = it }
-    }
     /** "system" | "light" | "dark" */
     private val _theme = MutableStateFlow(prefs.getString(PREF_THEME, "system") ?: "system")
     val themeMode: StateFlow<String> = _theme.asStateFlow()
@@ -121,7 +111,6 @@ class AksModel(app: Application) : AndroidViewModel(app) {
                 engineInstalled = engine.installed
                 recoverOrphans()
                 reload()
-                withContext(Dispatchers.Main) { refreshSpeechLanguages() }
                 loadMeaning()
             } catch (e: Exception) {
                 say("AKS could not open your journal on this phone (${e.javaClass.simpleName}). Restore from a backup in Settings if this keeps happening.")
@@ -318,8 +307,6 @@ class AksModel(app: Application) : AndroidViewModel(app) {
 
     // ---- Capture: voice note, or speak-to-text -------------------------------------------
 
-    // ---- Snapshot and sharing -----------------------------------------------------------
-
     fun snapshot(): Snapshot = Insights.compute(_entries.value)
 
     fun tidy(text: String) = Cleanup.suggest(text)
@@ -331,13 +318,15 @@ class AksModel(app: Application) : AndroidViewModel(app) {
             .onFailure { say(it.message ?: "Couldn't start the microphone. Another app may be using it.") }
     }
 
-    /** True when this phone can turn speech into text now: its own recogniser, or the built-in engine. */
-    val canSpeakToText get() = phone.available || engineInstalled
+    /** True when TinyASR is bundled in this build. */
+    val canSpeakToText get() = engineInstalled
+
+    private fun chosenSpeechLang(): String =
+        SpeechLanguages.pick(prefs.getString(PREF_SPEECH_LANG, SpeechLanguages.ENGLISH) ?: SpeechLanguages.ENGLISH, SpeechLanguages.BUNDLED)
 
     /**
-     * Speak to text. AKS always records the audio itself, so nothing said is ever lost; the text comes
-     * from the phone's recogniser (fed from that recording) or, failing that, from the speech pack.
-     * Returns false, recording nothing, when neither exists, so the UI can offer the speech pack.
+     * Speak to text using TinyASR natively on-device. AKS always records the audio itself, so
+     * nothing said is ever lost, and streams PCM directly into TinyASR for live transcription.
      */
     fun startSpeakToText(): Boolean {
         if (_capture.value != null) return true
@@ -346,57 +335,27 @@ class AksModel(app: Application) : AndroidViewModel(app) {
             .getOrElse { say(it.message ?: "Couldn't start the microphone. Another app may be using it."); return true }
         recorder = rec
         RecordingService.start(ctx)
-        if (phone.available) {
-            _capture.value = Capture(CaptureMode.SpeakToText, engine = "Live typing, on this phone")
-            // Never start in a language the phone can't do offline: that is what made typing slow.
-            phone.language = SpeechLanguages.pick(prefs.getString(PREF_SPEECH_LANG, SpeechLanguages.ENGLISH) ?: SpeechLanguages.ENGLISH, _speechLanguages.value)
-            phone.onPartial = { p -> _capture.update { it?.copy(partial = p) } }
-            phone.onSegment = { t -> _capture.update { it?.copy(text = Tidy.join(it.text, t), partial = "") } }
-            phone.onFailed = { why, languageMissing -> phoneFailed(why, languageMissing) }
-            phone.start()
-            rec.onPcm = phone::feed
-            watchSilence(rec)
-        } else useSpeechPack(rec, switching = false)
+        val lang = chosenSpeechLang()
+        val label = if (lang.startsWith("hi", ignoreCase = true)) "TinyASR · हिन्दी (on-device)" else "TinyASR · English (on-device)"
+        _capture.value = Capture(CaptureMode.SpeakToText, engine = label)
+        engine.startLive(
+            language = lang,
+            onCommit = { t -> _capture.update { it?.copy(text = appendSegment(it.text, t), partial = "") } },
+            onReplace = { full -> _capture.update { it?.copy(text = full, partial = "") } },
+            onPartial = { p -> _capture.update { it?.copy(partial = p) } },
+            onFailed = { why ->
+                rec.onPcm = null
+                _capture.update { it?.copy(gap = true, partial = "", engine = "TinyASR stopped: $why. Still recording; the rest is kept as audio.") }
+            },
+        )
+        rec.onPcm = engine::feed
         return true
     }
 
-    /** The phone's recogniser gave up mid-way. The recording never stopped; carry on quietly. */
-    private fun phoneFailed(why: String, languageMissing: Boolean = false) {
-        val rec = recorder ?: return
-        // Only the language was missing: keep live typing, in English, rather than slow chunks.
-        if (languageMissing && !phone.language.startsWith("en")) {
-            phone.language = SpeechLanguages.pick(SpeechLanguages.ENGLISH, _speechLanguages.value)
-            phone.start()
-            _capture.update { it?.copy(engine = "Live typing in English. This phone has no offline Hindi pack yet.") }
-            refreshSpeechLanguages()
-            return
-        }
-        rec.onPcm = null
-        if (engineInstalled) {
-            useSpeechPack(rec, switching = true)
-            _capture.update { it?.copy(engine = "Live typing stopped: $why. AKS's own engine is writing instead, a few sentences at a time.") }
-        } else _capture.update { it?.copy(gap = true, partial = "", engine = "Live typing stopped: $why. Still recording; the rest is kept as audio.") }
-    }
-
-    /** If Android gives the mic to the recogniser instead of sharing it, stop the recogniser: the recording comes first. */
-    private fun watchSilence(rec: Recorder) = viewModelScope.launch {
-        while (recorder === rec && _capture.value?.saving == false) {
-            if (rec.onPcm != null && rec.silencedMs > 1_500) { phone.cancel(); phoneFailed("Android gave the microphone to the recogniser"); break }
-            delay(250)
-        }
-    }
-
-    private fun useSpeechPack(rec: Recorder, switching: Boolean) {
-        val queue = Channel<ShortArray>(Channel.UNLIMITED).also { chunks = it }
-        _capture.update { (it ?: Capture(CaptureMode.SpeakToText)).copy(engine = "AKS's own engine: your words appear a few sentences at a time", gap = switching || (it?.gap == true), partial = "") }
-        rec.onChunk = { queue.trySend(it) }
-        chunkJob = viewModelScope.launch(Dispatchers.IO) {
-            for (chunk in queue) {
-                val text = runCatching { engine.transcribe(AudioCodec.pcmToFloats(chunk)) }
-                    .getOrElse { _capture.update { c -> c?.copy(gap = true) }; "" }
-                if (text.isNotBlank()) _capture.update { it?.copy(text = Tidy.join(it.text, text)) }
-            }
-        }
+    private fun appendSegment(existing: String, next: String): String {
+        if (existing.isEmpty()) return next
+        if (next.isEmpty()) return existing
+        return if (existing.last().isWhitespace() || next.first().isWhitespace()) existing + next else "$existing $next"
     }
 
     val level get() = recorder?.level ?: 0f
@@ -410,8 +369,8 @@ class AksModel(app: Application) : AndroidViewModel(app) {
         io { try {
             val pcm = rec?.stop()
             if (cap.mode == CaptureMode.SpeakToText) {
-                // Let the recogniser and the last chunk deliver their final words before saving.
-                phone.finish(); chunks.close(); chunkJob?.join(); chunkJob = null
+                // Flush TinyASR so the final words and paragraph formatting land before saving.
+                engine.finishLive()
             }
             val now = _capture.value ?: cap
             val text = Tidy.join(now.text, now.partial).trim()
@@ -432,11 +391,10 @@ class AksModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun discardCapture() {
-        phone.cancel()
+        engine.cancelLive()
         val rec = recorder; recorder = null
         viewModelScope.launch(Dispatchers.IO) { rec?.stop()?.delete() }
         RecordingService.stop(ctx)
-        chunks.close(); chunkJob?.cancel(); chunkJob = null
         _capture.value = null
     }
 
@@ -458,7 +416,7 @@ class AksModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun transcribeNow(id: String, removeAudio: Boolean): Boolean {
-        check(engineInstalled) { "The offline speech engine is missing from this build of AKS." }
+        check(engineInstalled) { "The offline TinyASR speech engine is missing from this build of AKS." }
         if (db.get(id) == null) return false
         val clip = audio.read(id) ?: error("This recording could not be read.")
         val tmp = File(ctx.cacheDir, "decode-$id")
@@ -466,7 +424,7 @@ class AksModel(app: Application) : AndroidViewModel(app) {
         try {
             tmp.writeBytes(clip); clip.fill(0)
             val pcm = AudioCodec.decodeToPcm(tmp); tmp.delete()
-            val text = engine.transcribe(pcm) { p -> _converting.update { it + (id to p) } }.trim()
+            val text = engine.transcribe(pcm, chosenSpeechLang()) { p -> _converting.update { it + (id to p) } }.trim()
             if (text.isBlank()) { say("No words were found in that recording, so the audio was kept."); return false }
             // Re-read now: the text may have been edited during the minutes this took.
             val ok = write {
@@ -575,7 +533,7 @@ class AksModel(app: Application) : AndroidViewModel(app) {
         return staged.size
     }
 
-    override fun onCleared() { player.stop(); tts?.shutdown(); phone.cancel(); recorder?.stop(); RecordingService.stop(ctx) }
+    override fun onCleared() { player.stop(); tts?.shutdown(); engine.close(); recorder?.stop(); RecordingService.stop(ctx) }
 
     companion object {
         private const val STAGE = "stage-"

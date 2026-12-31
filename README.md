@@ -23,7 +23,7 @@ Before you install over the old ChatGPT-built version, open that version and tak
 | UI | Kotlin + Jetpack Compose, one activity, Newsreader typeface, ink/bone/oxblood palette |
 | Storage | SQLCipher database. Its key is random and wrapped by an Android Keystore AES-256-GCM key |
 | Audio | 16 kHz mono, AAC in .m4a. Each file is encrypted with a Keystore key |
-| Speech to text | The phone's on-device recogniser if it has one (on-device only, never an online service). Otherwise the built-in Shruti engine (29.5 MB, bundled at build time and checked by SHA-256), which runs in an isolated WebView |
+| Speech to text | Native on-device **TinyASR** (Telegram / dkaraush, Apache-2.0) via Rust + JNI with Silero VAD and TinyPar. Bundles both English (`en-ru-uk.tzf.gz`) and Hindi (`hi-mr-ur.tzf.gz`) INT4 models at build time, verified by checksum. Zero Google Speech / ML Kit or WebView |
 | Read aloud | The phone's offline Hindi/English voices |
 | Ask your journal | Two searches fused: your words (Hinglish spelling folding, date phrases like "pichhle hafte") and meaning (potion-base-8M static embeddings, 7.7 MB, vectors kept in the encrypted database). Answers are your own sentences, marked; nothing is generated. See [docs/meaning-search.md](docs/meaning-search.md) |
 | Related entries | Under each entry, up to three earlier entries close in meaning |
@@ -40,14 +40,15 @@ CI is the source of truth. `.github/workflows/aks-android.yml` runs these steps 
 
 1. Static guardrails (`scripts/check.py`)
 2. Semgrep
-3. Unit tests
-4. Android Lint
-5. Minified release build
-6. APK signature check, and a check that the APK is not debuggable
+3. Native TinyASR Rust build (`arm64-v8a`, `x86_64`)
+4. Unit tests
+5. Android Lint
+6. Minified release build
+7. APK signature check, and a check that the APK is not debuggable
 
 A push to `main` publishes a GitHub Release.
 
-To build locally you need JDK 17, Android SDK 36 and Gradle 8.14.6. Run `gradle :app:assembleRelease`.
+To build locally you need JDK 17, Rust + Android targets, Android SDK 36, NDK 27.2.12479018, CMake 3.22.1, and Gradle 8.14.6. Run `gradle :app:assembleRelease`.
 
 ### Release signing (one-time)
 

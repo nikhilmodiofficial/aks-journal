@@ -13,7 +13,6 @@ import android.os.SystemClock
 import android.service.quicksettings.TileService
 import android.view.ViewGroup
 import android.view.WindowManager
-import android.webkit.WebView
 import android.widget.FrameLayout
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContract
@@ -72,7 +71,6 @@ class MainActivity : FragmentActivity(), Host {
     private var pendingPick: ((Uri) -> Unit)?
         get() = model.pendingPick; set(v) { model.pendingPick = v }
     private var pendingMic: (() -> Unit)? = null
-    private var engineView: WebView? = null
 
     private val createDoc = registerForActivityResult(object : ActivityResultContract<Pair<String, String>, Uri?>() {
         override fun createIntent(context: Context, input: Pair<String, String>) = Intent(Intent.ACTION_CREATE_DOCUMENT)
@@ -101,14 +99,11 @@ class MainActivity : FragmentActivity(), Host {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setScreenProtection(model.prefs.getBoolean(PREF_SECURE, true))
-        WebView.setWebContentsDebuggingEnabled(false)
         // A rotation or theme change keeps the current lock state; only a fresh start locks.
         locked.value = savedInstanceState?.getBoolean("locked") ?: model.prefs.getBoolean(PREF_LOCK, false)
         stoppedAt = savedInstanceState?.getLong("stoppedAt") ?: 0L
         expectingReturn = savedInstanceState?.getBoolean("expectingReturn") ?: false
         val root = FrameLayout(this)
-        // The speech engine page needs a live window to run; it is 1 px and invisible.
-        engineView = WebView(this).also { root.addView(it, FrameLayout.LayoutParams(1, 1)); it.alpha = 0f; model.engine.attach(it) }
         root.addView(ComposeView(this).apply {
             setContent {
                 val mode by model.themeMode.collectAsState()
@@ -178,8 +173,6 @@ class MainActivity : FragmentActivity(), Host {
     }
 
     override fun onStop() { super.onStop(); stoppedAt = SystemClock.elapsedRealtime() }
-
-    override fun onDestroy() { model.engine.detach(); engineView = null; super.onDestroy() }
 
     private var authenticating = false
     private fun authenticate() {

@@ -24,8 +24,16 @@ android {
         applicationId = "app.aks.journal"
         minSdk = 31
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.1.0"
+        versionCode = 4
+        versionName = "1.2.0"
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
 
     signingConfigs {
@@ -54,7 +62,7 @@ android {
     kotlin { compilerOptions { jvmTarget.set(JvmTarget.JVM_17) } }
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
     // Models are read straight out of the APK, so they must not be compressed.
-    androidResources { noCompress += listOf("cact", "aksv") }
+    androidResources { noCompress += listOf("gz", "aksv") }
     sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/aksModels").get().asFile)
     testOptions { unitTests.isReturnDefaultValues = true }
 }
@@ -71,7 +79,6 @@ dependencies {
     implementation("androidx.fragment:fragment-ktx:1.8.8")
     implementation("androidx.core:core-ktx:1.17.0")
     implementation("androidx.biometric:biometric:1.1.0")
-    implementation("androidx.webkit:webkit:1.17.1")
     implementation("net.zetetic:sqlcipher-android:4.19.1@aar")
     implementation("androidx.sqlite:sqlite:2.4.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
@@ -82,43 +89,31 @@ dependencies {
 
 // Everything AKS needs to understand speech and meaning ships inside the APK, pinned to exact
 // commits and verified by checksum here, at build time. The app itself has no internet permission.
-val runtimeDir = layout.projectDirectory.dir("src/main/assets/engine/needle")
-val runtimeFiles = mapOf(
-    "needle.js" to "12f403cf1f2aff48ad5ba0bda9672dac2303247d",
-    "needle.wasm" to "87e72182e9e0573618b872664b6b76640e4494aa",
-    "LICENSE.txt" to "d645695673349e3947e8e5ae42332d0ac3164cd7",
-    "NOTICE.txt" to "f584b19ed527de081869802276c050238ee53fa0"
-)
-val shrutiCommit = "1f20074fd30820b13567c1d1e74d6fc62a6448d4"
-val downloadSpeechRuntime by tasks.registering {
-    outputs.files(runtimeFiles.keys.map { runtimeDir.file(it) })
-    doLast {
-        val dir = runtimeDir.asFile.apply { mkdirs() }
-        runtimeFiles.forEach { (name, expected) ->
-            val target = dir.resolve(name)
-            if (target.exists() && gitBlobSha(target.readBytes()) == expected) return@forEach
-            val url = "https://raw.githubusercontent.com/udgamlabs/shruti/$shrutiCommit/examples/browser/needle/$name"
-            val bytes = URL(url).openStream().use { it.readBytes() }
-            check(gitBlobSha(bytes) == expected) { "$name checksum mismatch" }
-            target.writeBytes(bytes)
-        }
-    }
-}
-
 val modelsDir = layout.buildDirectory.dir("generated/aksModels")
 // Hugging Face base URL; overridable only so the conversion can be tested against local files.
 val hfBase = (findProperty("aks.hfBase") as String?) ?: "https://huggingface.co"
 
-/** Shruti speech model (Apache-2.0, udgamlabs/Shruti), bundled instead of downloaded in-app. */
-val bundleSpeechModel by tasks.registering {
-    val out = modelsDir.map { it.file("model/shruti.cact") }
-    outputs.file(out)
+val tinyAsrCommit = "c2e03f26442ab2e4b9e14c3919a85eede2f86d84"
+val tinyAsrFiles = mapOf(
+    "en-ru-uk.tzf.gz" to ("b3c9fc7d8f0270eaeae847dfb85d43e81450308f" to 33_400_935),
+    "hi-mr-ur.tzf.gz" to ("27176a4e7ca0cb5f1b4fe709a5c60c257c372aeb" to 31_845_599),
+    "silero_vad.onnx.gz" to ("a7c248644718ed29544de783889463a292995045" to 1_936_861),
+    "tinypar.tpar.gz" to ("32979b5bb15f2d83da7d5de3a78cd2c402d41011" to 714_848),
+)
+
+/** TinyASR speech models (Apache-2.0, Telegram / dkaraush) + Silero VAD (MIT), bundled at build time. */
+val bundleTinyAsrModels by tasks.registering {
+    outputs.files(tinyAsrFiles.keys.map { modelsDir.map { d -> d.file("tinyasr/$it") } })
     doLast {
-        val target = out.get().asFile
-        if (target.isFile && target.length() == 29_546_527L && sha256Hex(target.readBytes()) == SHRUTI_SHA256) return@doLast
-        val bytes = fetch("$hfBase/udgamlabs/Shruti/resolve/ebf52e614065ce20e56affdab641f749a04511a5/shruti.cact")
-        check(bytes.size == 29_546_527 && sha256Hex(bytes) == SHRUTI_SHA256) { "Shruti model checksum mismatch" }
-        target.parentFile.mkdirs(); target.writeBytes(bytes)
+        val dir = modelsDir.get().dir("tinyasr").asFile.apply { mkdirs() }
+        tinyAsrFiles.forEach { (name, expected) ->
+            val (blobSha, size) = expected
+            val target = dir.resolve(name)
+            if (target.isFile && target.length() == size.toLong() && gitBlobSha(target.readBytes()) == blobSha) return@forEach
+            val bytes = fetch("https://raw.githubusercontent.com/dkaraush/tinyasr/$tinyAsrCommit/models/$name")
+            check(bytes.size == size && gitBlobSha(bytes) == blobSha) { "TinyASR $name checksum mismatch" }
+            target.writeBytes(bytes)
+        }
     }
 }
 
@@ -142,9 +137,8 @@ val bundleEmbeddingModel by tasks.registering {
     }
 }
 
-tasks.named("preBuild").configure { dependsOn(downloadSpeechRuntime, bundleSpeechModel, bundleEmbeddingModel) }
+tasks.named("preBuild").configure { dependsOn(bundleTinyAsrModels, bundleEmbeddingModel) }
 
-val SHRUTI_SHA256 = "b189e954aaed4a9fd41acbad3ac05e486381e96325b22a4c695b9ea5153d7065"
 val POTION_SHA256 = "f65d0f325faadc1e121c319e2faa41170d3fa07d8c89abd48ca5358d9a223de2"
 
 fun fetch(url: String): ByteArray = URL(url).openStream().use { it.readBytes() }

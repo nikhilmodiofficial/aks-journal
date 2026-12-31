@@ -56,7 +56,7 @@ const val PREF_LOCK = "app_lock_enabled"
 const val PREF_LOCK_AFTER = "lock_after_seconds"
 const val PREF_SECURE = "screen_protection_enabled"
 const val PREF_THEME = "theme" // "system" | "light" | "dark"
-const val PREF_SPEECH_LANG = "speech_language" // BCP-47 tag for the phone's recogniser
+const val PREF_SPEECH_LANG = "speech_language" // BCP-47 tag for TinyASR ("en-IN" | "hi-IN")
 
 @Composable
 fun SubHeader(title: String, nav: Nav) {
@@ -119,36 +119,23 @@ fun SettingsScreen(model: AksModel, host: Host, nav: Nav) {
                 Spacer(Modifier.height(8.dp))
             }
             Group("Speech") {
-                Line("Speak to text", when {
-                    model.dictationAvailable -> "Uses your phone's own offline recogniser. Your voice is recorded too, so nothing is lost if it stops."
-                    engineReady -> "Uses the speech engine built into AKS, on this phone."
-                    else -> "Not available on this phone. Voice notes still work."
-                })
-                if (model.dictationAvailable) {
-                    // Hindi in Devanagari is offered only when the phone can actually do it offline,
-                    // so no choice here can make dictation slow. Everyone else gets English/Hinglish.
-                    androidx.compose.runtime.LaunchedEffect(Unit) { model.refreshSpeechLanguages() }
-                    val installed by model.speechLanguages.collectAsState()
-                    val hindiReady = app.aks.journal.SpeechLanguages.has(installed, "hi")
+                Line("Speak to text", if (engineReady) "Powered by TinyASR, built natively into AKS on this phone. Works 100% offline with no Google or cloud speech services."
+                    else "Not available in this build. Voice notes still work.")
+                if (engineReady) {
                     var lang by remember { mutableStateOf(p.getString(PREF_SPEECH_LANG, "en-IN") ?: "en-IN") }
-                    if (hindiReady) {
-                        Text("Write what I say in", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("en-IN" to "English / Hinglish", "hi-IN" to "हिन्दी").forEach { (k, label) ->
-                                Pick(selected = lang == k, onClick = { lang = k; p.edit().putString(PREF_SPEECH_LANG, k).apply() }, label = label)
-                            }
+                    Text("Speech language", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("en-IN" to "English", "hi-IN" to "हिन्दी").forEach { (k, label) ->
+                            Pick(selected = lang == k, onClick = { lang = k; p.edit().putString(PREF_SPEECH_LANG, k).apply() }, label = label)
                         }
-                        Text(if (lang == "hi-IN") "Writes in Devanagari. Search works best on Roman letters, so pick this only if you write in हिन्दी."
-                            else "Writes in Roman letters, so Hinglish like \"kal meeting thi\" stays as you say it.",
-                            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
-                    } else {
-                        Text("Writes English and Hinglish in Roman letters, as you say them.",
-                            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    Text(if (lang == "hi-IN") "Uses the bundled TinyASR Hindi model (Devanagari). Used for both live speak-to-text and saved voice notes."
+                        else "Uses the bundled TinyASR English model. Used for both live speak-to-text and saved voice notes.",
+                        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
                     Spacer(Modifier.height(8.dp))
                 }
-                Line("Built-in speech engine", if (engineReady) "Turns saved voice notes into text in Hindi, English and Hinglish. It is part of the app, so AKS never downloads anything."
+                Line("Built-in TinyASR engine", if (engineReady) "Both English and Hindi TinyASR models plus Silero VAD are bundled inside AKS, so it never downloads anything."
                     else "Missing from this build, so saved voice notes can't be turned into text.")
             }
             Group("Storage") {
@@ -440,7 +427,7 @@ fun PrivacyScreen(nav: Nav) {
             listOf(
                 "Your journal stays on this phone" to "Entries live in an encrypted database and recordings in encrypted files, both in storage only AKS can read. The keys are held by Android's secure hardware. There is no account, no cloud sync, no analytics, no ads and no crash reporting.",
                 "No internet access" to "AKS does not have Android's internet permission, so it cannot send or receive anything over the network. You can check this in the app's permissions. Everything it needs, including its speech engine and search model, is inside the app.",
-                "Speech recognition" to "Speak to text uses your phone's own on-device recogniser when it has one (AKS asks for on-device only, never an online service), fed from AKS's recording, or else the speech engine built into AKS. AKS keeps only the text, unless some words may be missing; then it keeps the recording too, so nothing you said is lost. Transcripts can contain mistakes. Your keyboard is a separate app with its own privacy rules.",
+                "Speech recognition" to "Speak to text and voice-note transcription run natively on this phone using TinyASR (no Google Speech, ML Kit, or cloud services). AKS keeps only the text, unless some words may be missing; then it keeps the recording too, so nothing you said is lost. Transcripts can contain mistakes. Your keyboard is a separate app with its own privacy rules.",
                 "Ask, search and related entries" to "Searching by meaning uses a small model inside AKS that turns passages into numbers. Those numbers are stored in the same encrypted database as your entries. Answers are always your own words; nothing is generated.",
                 "Snapshot and reminders" to "Your writing snapshot is worked out on this phone each time you open it; nothing about how you use AKS is recorded or sent. The daily reminder stores only the time you chose and the date of your latest entry, so it can stay quiet on days you've written.",
                 "Sharing and copying" to "When you share or copy an entry, only its title and text go to the app you choose or to the clipboard. From there, that app's privacy rules apply. AKS never shares anything by itself.",
@@ -448,7 +435,7 @@ fun PrivacyScreen(nav: Nav) {
                 "Exports and backups" to "Exports are ordinary files saved where you choose; they are not encrypted. Backups are encrypted with your password (AES-256-GCM, PBKDF2 with 600,000 rounds). AKS cannot recover a forgotten password.",
                 "Deleting" to "You can delete one entry, one recording, or everything. Deleted data cannot be recovered unless you have a backup. Android's own cloud backup is switched off for AKS.",
                 "Not applicable" to "AKS has no website, cookies, payments, subscriptions, refunds, emails or user accounts, so policies for those do not apply. It is a personal tool and does not knowingly collect anyone's data, including children's.",
-                "Open-source parts" to "Newsreader and IBM Plex Sans typefaces (SIL Open Font License). Shruti speech model and engine by Udgam Labs (Apache 2.0). potion-base-8M embedding model by MinishLab (MIT). SQLCipher (BSD-style licence).",
+                "Open-source parts" to "Newsreader and IBM Plex Sans typefaces (SIL Open Font License). TinyASR speech models and engine by Telegram / dkaraush (Apache 2.0) with Silero VAD (MIT). potion-base-8M embedding model by MinishLab (MIT). SQLCipher (BSD-style licence).",
                 "Terms" to "AKS is provided as is, without warranty. Keep a backup of anything you can't afford to lose.",
             ).forEach { (h, t) ->
                 Text(h, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 20.dp, bottom = 4.dp))
