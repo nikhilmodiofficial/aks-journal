@@ -135,11 +135,11 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq espeak-ng ffmpeg >/dev/null
           TMP=$(mktemp -d)
           MODELS=app/build/generated/aksModels/tinyasr
-          gzip -dc "$MODELS/en-ru-uk.tzf.tpack" > "$TMP/en-ru-uk.tzf"
-          gzip -dc "$MODELS/hi-mr-ur.tzf.tpack" > "$TMP/hi-mr-ur.tzf"
-          gzip -dc "$MODELS/silero_vad.onnx.tpack" > "$TMP/silero_vad.onnx"
-          gzip -dc "$MODELS/tinypar.tpar.tpack" > "$TMP/tinypar.tpar"
-          gzip -dc "$MODELS/tinylid.bin.tpack" > "$TMP/tinylid.bin"
+          xz -dc "$MODELS/en-ru-uk.tzf.tpack" > "$TMP/en-ru-uk.tzf"
+          xz -dc "$MODELS/hi-mr-ur.tzf.tpack" > "$TMP/hi-mr-ur.tzf"
+          xz -dc "$MODELS/silero_vad.onnx.tpack" > "$TMP/silero_vad.onnx"
+          xz -dc "$MODELS/tinypar.tpar.tpack" > "$TMP/tinypar.tpar"
+          xz -dc "$MODELS/tinylid.bin.tpack" > "$TMP/tinylid.bin"
           espeak-ng -v en -s 145 -w "$TMP/en.wav" "Hello world. This is a test of my private journal."
           espeak-ng -v hi -s 140 -w "$TMP/hi.wav" "नमस्ते दुनिया, यह मेरा निजी जर्नल है।"
           ffmpeg -y -loglevel error -i "$TMP/en.wav" -ar 16000 -ac 1 -f s16le "$TMP/en.pcm"

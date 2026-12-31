@@ -10,7 +10,7 @@ import org.json.JSONArray
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
-import java.util.zip.GZIPInputStream
+import org.tukaani.xz.XZInputStream
 import kotlin.math.abs
 
 /** JNI bridge to native libtinyasr_jni.so (Rust TinyASR + TinyLID + Silero VAD + TinyPar). */
@@ -173,15 +173,15 @@ class TinyAsrEngine(private val context: Context) {
     /** Built in. False only if the APK was built without the bundled TinyASR models or native lib. */
     val installed: Boolean by lazy {
         TinyAsrNative.loaded &&
-            assetHasSize(EN_ASSET, EN_BYTES) &&
-            assetHasSize(HI_ASSET, HI_BYTES) &&
-            assetHasSize(VAD_ASSET, VAD_BYTES) &&
-            assetHasSize(PARA_ASSET, PARA_BYTES) &&
-            assetHasSize(LID_ASSET, LID_BYTES)
+            assetExists(EN_ASSET) &&
+            assetExists(HI_ASSET) &&
+            assetExists(VAD_ASSET) &&
+            assetExists(PARA_ASSET) &&
+            assetExists(LID_ASSET)
     }
 
-    private fun assetHasSize(asset: String, expected: Long): Boolean =
-        runCatching { context.assets.openFd(asset).use { it.length == expected } }.getOrDefault(false)
+    private fun assetExists(asset: String): Boolean =
+        runCatching { context.assets.openFd(asset).use { it.length > 0L } }.getOrDefault(false)
 
     /** Removes obsolete Shruti downloads from earlier versions of AKS. */
     fun removeOldDownload() {
@@ -203,8 +203,8 @@ class TinyAsrEngine(private val context: Context) {
         if (out.isFile && stamp.isFile && stamp.readText() == MODEL_TAG) return out
         val tmp = File(dir, "$outName.tmp")
         context.assets.open(assetPath).use { raw ->
-            GZIPInputStream(raw).use { gz ->
-                tmp.outputStream().buffered().use { dst -> gz.copyTo(dst) }
+            XZInputStream(raw).use { xz ->
+                tmp.outputStream().buffered().use { dst -> xz.copyTo(dst) }
             }
         }
         if (out.exists()) out.delete()
@@ -630,17 +630,12 @@ class TinyAsrEngine(private val context: Context) {
     }
 
     companion object {
-        const val MODEL_TAG = "tinyasr-c2e03f26"
+        const val MODEL_TAG = "tinyasr-c2e03f26-xz6"
         const val EN_ASSET = "tinyasr/en-ru-uk.tzf.tpack"
         const val HI_ASSET = "tinyasr/hi-mr-ur.tzf.tpack"
         const val VAD_ASSET = "tinyasr/silero_vad.onnx.tpack"
         const val PARA_ASSET = "tinyasr/tinypar.tpar.tpack"
         const val LID_ASSET = "tinyasr/tinylid.bin.tpack"
-        const val EN_BYTES = 33_400_935L
-        const val HI_BYTES = 31_845_599L
-        const val VAD_BYTES = 1_936_861L
-        const val PARA_BYTES = 714_848L
-        const val LID_BYTES = 3_878_012L
 
         internal fun formatWords(words: JSONArray?): String {
             if (words == null || words.length() == 0) return ""

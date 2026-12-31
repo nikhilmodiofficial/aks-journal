@@ -1,10 +1,17 @@
 import groovy.json.JsonSlurper
+import java.io.ByteArrayInputStream
 import java.io.DataOutputStream
 import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
+import java.util.zip.GZIPInputStream
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+buildscript {
+    repositories { mavenCentral() }
+    dependencies { classpath("org.tukaani:xz:1.10") }
+}
 
 plugins {
     id("com.android.application")
@@ -85,6 +92,7 @@ dependencies {
     implementation("net.zetetic:sqlcipher-android:4.19.1@aar")
     implementation("androidx.sqlite:sqlite:2.4.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation("org.tukaani:xz:1.10")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
@@ -106,18 +114,25 @@ val tinyAsrFiles = mapOf(
 )
 
 /** TinyASR speech models (Apache-2.0, Telegram / dkaraush) + Silero VAD (MIT), bundled at build time.
- * Stored with a .tpack suffix (still gzipped bytes) because Android's aapt2 strips or ignores .gz assets. */
+ * Re-compressed with LZMA2 (XZ preset 6) and stored with a .tpack suffix (aapt2 strips/ignores .gz). */
 val bundleTinyAsrModels by tasks.registering {
     outputs.files(tinyAsrFiles.keys.map { modelsDir.map { d -> d.file("tinyasr/${it.removeSuffix(".gz")}.tpack") } })
     doLast {
         val dir = modelsDir.get().dir("tinyasr").asFile.apply { mkdirs() }
         tinyAsrFiles.forEach { (name, expected) ->
             val (blobSha, size) = expected
-            val target = dir.resolve("${name.removeSuffix(".gz")}.tpack")
-            if (target.isFile && target.length() == size.toLong() && gitBlobSha(target.readBytes()) == blobSha) return@forEach
-            val bytes = fetch("https://raw.githubusercontent.com/dkaraush/tinyasr/$tinyAsrCommit/models/$name")
-            check(bytes.size == size && gitBlobSha(bytes) == blobSha) { "TinyASR $name checksum mismatch" }
-            target.writeBytes(bytes)
+            val baseName = name.removeSuffix(".gz")
+            val target = dir.resolve("$baseName.tpack")
+            val stamp = layout.buildDirectory.file("generated/aksModels-stamps/$baseName.stamp").get().asFile
+            if (target.isFile && stamp.isFile && stamp.readText() == "$blobSha:xz6") return@forEach
+            val gzBytes = fetch("https://raw.githubusercontent.com/dkaraush/tinyasr/$tinyAsrCommit/models/$name")
+            check(gzBytes.size == size && gitBlobSha(gzBytes) == blobSha) { "TinyASR $name checksum mismatch" }
+            val opts = org.tukaani.xz.LZMA2Options(6)
+            org.tukaani.xz.XZOutputStream(target.outputStream().buffered(), opts).use { xz ->
+                GZIPInputStream(ByteArrayInputStream(gzBytes)).use { gz -> gz.copyTo(xz) }
+            }
+            stamp.parentFile.mkdirs()
+            stamp.writeText("$blobSha:xz6")
         }
     }
 }
@@ -132,7 +147,9 @@ val bundleEmbeddingModel by tasks.registering {
     val vocab = modelsDir.map { it.file("embed/potion-base-8m.vocab") }
     outputs.files(bin, vocab)
     doLast {
-        if (bin.get().asFile.isFile && vocab.get().asFile.isFile) return@doLast
+        val binFile = bin.get().asFile
+        val isXz = binFile.isFile && binFile.length() > 6 && binFile.inputStream().use { it.read() == 0xFD && it.read() == 0x37 }
+        if (isXz && vocab.get().asFile.isFile) return@doLast
         val base = "$hfBase/minishlab/potion-base-8M/resolve/bf8b056651a2c21b8d2565580b8569da283cab23"
         val weights = fetch("$base/model.safetensors")
         check(weights.size == 30_236_760 && sha256Hex(weights) == POTION_SHA256) { "potion-base-8M weights checksum mismatch" }
@@ -181,7 +198,8 @@ fun convertEmbeddings(safetensors: ByteArray, tokenizerJson: ByteArray, binOut: 
     check(ids.size == rows && byId.all { it != null && !it.contains('\n') }) { "Vocabulary does not match the weights" }
 
     binOut.parentFile.mkdirs()
-    DataOutputStream(binOut.outputStream().buffered()).use { out ->
+    val opts = org.tukaani.xz.LZMA2Options(6)
+    DataOutputStream(org.tukaani.xz.XZOutputStream(binOut.outputStream().buffered(), opts)).use { out ->
         val head = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
         head.put("AKSV".toByteArray(Charsets.US_ASCII)).putInt(1).putInt(rows).putInt(dims)
         out.write(head.array())

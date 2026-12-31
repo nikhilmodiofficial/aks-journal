@@ -132,7 +132,7 @@ class AksModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun loadMeaning() {
         val e = runCatching {
-            val table = StaticTable.parse(ctx.assets.open(EMBED_TABLE).use { it.readBytes() })
+            val table = StaticTable.parse(org.tukaani.xz.XZInputStream(ctx.assets.open(EMBED_TABLE)).use { it.readBytes() })
             val vocab = ctx.assets.open(EMBED_VOCAB).use { it.readBytes() }.toString(Charsets.UTF_8).split('\n')
             Embedder(WordPiece(vocab), table, EMBED_VERSION)
         }.getOrNull() ?: return
