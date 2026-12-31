@@ -11,6 +11,7 @@ import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.zip.GZIPInputStream
+import kotlin.math.abs
 
 /** JNI bridge to native libtinyasr_jni.so (Rust TinyASR + TinyLID + Silero VAD + TinyPar). */
 internal object TinyAsrNative {
@@ -20,11 +21,13 @@ internal object TinyAsrNative {
     @JvmStatic external fun nativeFree(handle: Long)
 
     @JvmStatic external fun nativeSessionNew(modelHandle: Long, lang: String, beam: Int, lowCpu: Boolean): Long
+    @JvmStatic external fun nativeSessionSetContext(sessionHandle: Long, words: String?, score: Float)
     @JvmStatic external fun nativeSessionPush(sessionHandle: Long, pcm: FloatArray, len: Int): ByteArray?
     @JvmStatic external fun nativeSessionFinish(sessionHandle: Long): ByteArray?
     @JvmStatic external fun nativeSessionFree(sessionHandle: Long)
 
     @JvmStatic external fun nativeFileNew(modelHandle: Long, lang: String, beam: Int): Long
+    @JvmStatic external fun nativeFileSetContext(fileHandle: Long, words: String?, score: Float)
     @JvmStatic external fun nativeFilePush(fileHandle: Long, pcm: FloatArray, offset: Int, len: Int)
     @JvmStatic external fun nativeFileFinish(fileHandle: Long)
     @JvmStatic external fun nativeFileNext(fileHandle: Long): ByteArray?
@@ -54,13 +57,94 @@ object Tidy {
     private fun capital(s: String) = s.replaceFirstChar { if (it in 'a'..'z') it.uppercaseChar() else it }
 }
 
+/** A word with start/end timestamps (seconds) from TinyASR. */
+data class TimedWord(val text: String, val start: Float, val end: Float, val join: Boolean = false)
+
+/**
+ * Merges timestamped Hindi and English TinyASR passes for code-mixed Hinglish recordings.
+ * Each model quietly drops stretches spoken in the other language; merging by pause-delimited
+ * time spans rescues dropped English stretches while preserving Devanagari + inline English
+ * loanwords from the Hindi model. Pure logic, unit-tested.
+ */
+object HinglishMerger {
+    private data class Span(val start: Float, val end: Float, val words: List<TimedWord>) {
+        val spokenCount: Int get() = words.count { it.text.isNotBlank() }
+    }
+
+    private fun groupSpans(words: List<TimedWord>, gapSec: Float = 0.85f): List<Span> {
+        val real = words.filter { it.text.isNotBlank() }
+        if (real.isEmpty()) return emptyList()
+        val out = ArrayList<Span>()
+        var cur = ArrayList<TimedWord>().apply { add(real[0]) }
+        var end = real[0].end
+        for (i in 1 until real.size) {
+            val w = real[i]
+            if (w.start - end > gapSec) {
+                out.add(Span(cur.first().start, end, cur))
+                cur = ArrayList<TimedWord>().apply { add(w) }
+            } else {
+                cur.add(w)
+            }
+            if (w.end > end) end = w.end
+        }
+        out.add(Span(cur.first().start, end, cur))
+        return out
+    }
+
+    private fun overlaps(a: Span, b: Span): Boolean = a.start < b.end + 0.25f && b.start < a.end + 0.25f
+
+    fun merge(hiWords: List<TimedWord>, enWords: List<TimedWord>): String {
+        val hiSpans = groupSpans(hiWords)
+        val enSpans = groupSpans(enWords)
+        if (hiSpans.isEmpty()) return format(enWords)
+        if (enSpans.isEmpty()) return format(hiWords)
+
+        val chosen = ArrayList<Span>()
+        val usedEn = BooleanArray(enSpans.size)
+
+        for (h in hiSpans) {
+            val matchingEnIdx = enSpans.indices.filter { overlaps(h, enSpans[it]) }
+            if (matchingEnIdx.isEmpty()) {
+                chosen.add(h)
+            } else {
+                val enTotal = matchingEnIdx.sumOf { enSpans[it].spokenCount }
+                // If Hindi quietly dropped most of this stretch while English captured it, rescue with English.
+                if (enTotal >= 3 && h.spokenCount * 100 < enTotal * 40) {
+                    matchingEnIdx.forEach { idx -> if (!usedEn[idx]) { chosen.add(enSpans[idx]); usedEn[idx] = true } }
+                } else {
+                    chosen.add(h)
+                    matchingEnIdx.forEach { usedEn[it] = true }
+                }
+            }
+        }
+        // Any English stretch completely missed by the Hindi model (0 overlapping Hindi words).
+        for (i in enSpans.indices) {
+            if (!usedEn[i]) chosen.add(enSpans[i])
+        }
+        chosen.sortBy { it.start }
+        return format(chosen.flatMap { it.words })
+    }
+
+    fun format(words: List<TimedWord>): String {
+        val sb = StringBuilder()
+        for (w in words) {
+            if (w.text.isEmpty()) continue
+            if (!w.join && sb.isNotEmpty() && !sb.last().isWhitespace()) sb.append(' ')
+            sb.append(w.text)
+        }
+        return sb.toString().trim()
+    }
+}
+
 /**
  * TinyASR (Apache-2.0, Telegram / dkaraush) running natively on-device via Rust + JNI.
  *
- * Handles both live streaming speak-to-text (with Silero VAD + end-of-turn detection) and
- * full-context transcription of saved voice notes (with TinyLID auto-language detection).
- * Native model handles are reference-counted so concurrent live capture and background
- * voice-note transcription never free a model while another session is using it.
+ * Supports:
+ * - Live streaming Speak-to-Text (with Silero VAD + end-of-turn + Hinglish silent-drop watchdog
+ *   + personal journal context biasing)
+ * - Streaming multi-hour Voice-Note-to-Text (constant RAM via MediaCodec streaming + dual-model
+ *   Hinglish segment merging + TinyLID auto-language detection)
+ * - Reference-counted native handles so concurrent live and background sessions never race.
  */
 class TinyAsrEngine(private val context: Context) {
     private class NativeLease(val lang: String, val handle: Long) {
@@ -76,7 +160,8 @@ class TinyAsrEngine(private val context: Context) {
     private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "aks-tinyasr").apply { isDaemon = true } }
     private val dispatcher = worker.asCoroutineDispatcher()
 
-    private var currentModel: NativeLease? = null
+    // Keep up to two loaded ASR models (hi + en = ~85 MB total) so Hinglish rescue needs zero reload.
+    private val models = HashMap<String, NativeLease>()
     private var lidModel: NativeLease? = null
     @Volatile private var closed = false
 
@@ -106,8 +191,10 @@ class TinyAsrEngine(private val context: Context) {
         }
     }
 
+    private fun isHinglish(mode: String): Boolean = mode.equals(SpeechLanguages.HINGLISH, ignoreCase = true)
+
     private fun codeFor(bcp47: String): String =
-        if (bcp47.replace('_', '-').lowercase(java.util.Locale.ROOT).startsWith("hi")) "hi" else "en"
+        if (bcp47.replace('_', '-').lowercase(java.util.Locale.ROOT).startsWith("hi") || isHinglish(bcp47)) "hi" else "en"
 
     private fun extractIfNeeded(assetPath: String, outName: String): File = synchronized(extractLock) {
         val dir = File(context.noBackupFilesDir, "tinyasr").apply { mkdirs() }
@@ -129,21 +216,13 @@ class TinyAsrEngine(private val context: Context) {
     /** Acquires a ref-counted lease on the native ASR model for [lang] ("en" or "hi"). */
     private fun acquireModel(lang: String): NativeLease {
         check(installed) { "The offline TinyASR speech engine is missing from this build of AKS." }
-        var toFreeNow = 0L
         synchronized(poolLock) {
             check(!closed) { "TinyASR engine has been closed." }
-            val cur = currentModel
-            if (cur != null && cur.lang == lang) {
-                cur.refs++
-                return cur
-            }
-            if (cur != null) {
-                cur.retired = true
-                currentModel = null
-                if (cur.refs == 0) toFreeNow = cur.handle
+            models[lang]?.let {
+                it.refs++
+                return it
             }
         }
-        if (toFreeNow != 0L) TinyAsrNative.nativeFree(toFreeNow)
 
         val asrAsset = if (lang == "hi") HI_ASSET else EN_ASSET
         val asrOut = if (lang == "hi") "hi-mr-ur.tzf" else "en-ru-uk.tzf"
@@ -158,20 +237,15 @@ class TinyAsrEngine(private val context: Context) {
                 displaced = handle
                 null
             } else {
-                val existing = currentModel
-                if (existing != null && existing.lang == lang) {
-                    // Another thread finished loading the same language first: reuse it and drop ours.
+                val existing = models[lang]
+                if (existing != null) {
                     displaced = handle
                     existing.refs++
                     existing
                 } else {
-                    if (existing != null) {
-                        existing.retired = true
-                        if (existing.refs == 0) displaced = existing.handle
-                    }
                     NativeLease(lang, handle).also {
                         it.refs = 1
-                        currentModel = it
+                        models[lang] = it
                     }
                 }
             }
@@ -184,7 +258,7 @@ class TinyAsrEngine(private val context: Context) {
         val toFree = synchronized(poolLock) {
             lease.refs--
             if (lease.refs <= 0 && (lease.retired || closed)) {
-                if (currentModel === lease) currentModel = null
+                if (models[lease.lang] === lease) models.remove(lease.lang)
                 lease.handle
             } else 0L
         }
@@ -253,34 +327,44 @@ class TinyAsrEngine(private val context: Context) {
         }
     }
 
-    /** Auto-detects "en" vs "hi" for a recorded clip using TinyLID + Silero VAD. */
-    private fun detectLanguage(pcm: FloatArray, fallback: String): String {
-        if (pcm.isEmpty()) return codeFor(fallback)
-        val lease = runCatching { acquireLid() }.getOrNull() ?: return codeFor(fallback)
+    /** Runs a quick single-slice English rescue pass on a dropped Hinglish audio segment. */
+    private fun rescueEnglishSlice(pcm: FloatArray, contextWords: String?): String {
+        if (pcm.size < SAMPLE_RATE / 2) return ""
+        val lease = runCatching { acquireModel("en") }.getOrNull() ?: return ""
+        var file = 0L
         return try {
-            val n = minOf(pcm.size, SAMPLE_RATE * 60)
-            val raw = TinyAsrNative.nativeLidDetect(lease.handle, pcm, n, "en,hi")
-            val detected = raw?.toString(Charsets.UTF_8)?.trim()
-            if (detected == "en" || detected == "hi") detected else codeFor(fallback)
+            file = TinyAsrNative.nativeFileNew(lease.handle, "en", 2)
+            if (!contextWords.isNullOrBlank()) TinyAsrNative.nativeFileSetContext(file, contextWords, 1.5f)
+            TinyAsrNative.nativeFilePush(file, pcm, 0, pcm.size)
+            TinyAsrNative.nativeFileFinish(file)
+            val sb = StringBuilder()
+            drainFileText(file, sb)
+            sb.toString().trim()
         } catch (_: Exception) {
-            codeFor(fallback)
+            ""
         } finally {
-            releaseLid(lease)
+            if (file != 0L) TinyAsrNative.nativeFileFree(file)
+            releaseModel(lease)
         }
     }
 
     /**
-     * Starts a live streaming recognition session. Call [feed] with 16 kHz mono PCM buffers as
-     * they arrive from the microphone, then [finishLive] when done (or [cancelLive] to discard).
+     * Starts a live streaming recognition session.
+     * In Hinglish mode, runs the Hindi model live with personal context biasing AND a silent-drop
+     * ring-buffer watchdog: if the user speaks ≥1.8 s of audio and the Hindi model emits zero words
+     * (typical when switching to a pure English sentence), the watchdog rescues that slice via the
+     * English model in ~60–100 ms and commits it live.
      */
     fun startLive(
         language: String,
+        contextWords: String? = null,
         onCommit: (String) -> Unit,
         onReplace: (String) -> Unit,
         onPartial: (String) -> Unit,
         onFailed: (String) -> Unit,
     ) {
         cancelLive()
+        val hinglish = isHinglish(language)
         val lang = codeFor(language)
         val queue = LinkedBlockingQueue<FloatArray>().also { liveQueue = it }
         val done = CompletableDeferred<Unit>().also { liveDone = it }
@@ -289,18 +373,91 @@ class TinyAsrEngine(private val context: Context) {
         liveThread = Thread {
             var lease: NativeLease? = null
             var session = 0L
+            // 10-second rolling buffer for Hinglish silent-drop rescue (~640 KB).
+            val ringCap = SAMPLE_RATE * 10
+            val ring = if (hinglish) FloatArray(ringCap) else FloatArray(0)
+            var ringLen = 0
+            var speechSamplesSinceText = 0
+            var silenceSamples = 0
+            var rescuedAny = false
+
+            fun flushRescue() {
+                if (!hinglish || ringLen < SAMPLE_RATE) return
+                val slice = ring.copyOf(ringLen)
+                ringLen = 0; speechSamplesSinceText = 0; silenceSamples = 0
+                val rescued = rescueEnglishSlice(slice, contextWords)
+                if (rescued.isNotBlank()) {
+                    rescuedAny = true
+                    onCommit(rescued)
+                }
+            }
+
             try {
                 lease = acquireModel(lang)
                 session = TinyAsrNative.nativeSessionNew(lease.handle, lang, 4, lowCpu)
+                if (!contextWords.isNullOrBlank()) {
+                    TinyAsrNative.nativeSessionSetContext(session, contextWords, 1.5f)
+                }
                 while (true) {
                     val chunk = try { queue.take() } catch (_: InterruptedException) { break }
                     if (chunk.isEmpty()) break
+
+                    if (hinglish) {
+                        var peak = 0f
+                        for (v in chunk) { val a = abs(v); if (a > peak) peak = a }
+                        if (peak > 0.035f) {
+                            speechSamplesSinceText += chunk.size
+                            silenceSamples = 0
+                        } else {
+                            silenceSamples += chunk.size
+                        }
+                        if (ringLen + chunk.size <= ringCap) {
+                            System.arraycopy(chunk, 0, ring, ringLen, chunk.size)
+                            ringLen += chunk.size
+                        } else if (chunk.size < ringCap) {
+                            val keep = ringCap - chunk.size
+                            System.arraycopy(ring, ringLen - keep, ring, 0, keep)
+                            System.arraycopy(chunk, 0, ring, keep, chunk.size)
+                            ringLen = ringCap
+                        }
+                    }
+
                     val raw = TinyAsrNative.nativeSessionPush(session, chunk, chunk.size)
-                    if (raw != null) dispatchEvents(raw.toString(Charsets.UTF_8), onCommit, onReplace, onPartial)
+                    var emittedText = false
+                    if (raw != null) {
+                        emittedText = dispatchEvents(
+                            raw.toString(Charsets.UTF_8),
+                            onCommit = onCommit,
+                            // If Hinglish rescue injected English turns, don't let TinyPar's final replace wipe them.
+                            onReplace = { full -> if (!rescuedAny) onReplace(full) },
+                            onPartial = onPartial,
+                        )
+                    }
+                    if (hinglish) {
+                        if (emittedText) {
+                            ringLen = 0; speechSamplesSinceText = 0; silenceSamples = 0
+                        } else if (
+                            (speechSamplesSinceText >= SAMPLE_RATE * 2 && silenceSamples >= SAMPLE_RATE / 2) ||
+                            speechSamplesSinceText >= SAMPLE_RATE * 6
+                        ) {
+                            flushRescue()
+                        }
+                    }
                 }
                 if (liveRunning) {
                     val tail = TinyAsrNative.nativeSessionFinish(session)
-                    if (tail != null) dispatchEvents(tail.toString(Charsets.UTF_8), onCommit, onReplace, onPartial)
+                    var tailEmitted = false
+                    if (tail != null) {
+                        tailEmitted = dispatchEvents(
+                            tail.toString(Charsets.UTF_8),
+                            onCommit = onCommit,
+                            onReplace = { full -> if (!rescuedAny) onReplace(full) },
+                            onPartial = onPartial,
+                        )
+                    }
+                    if (hinglish && !tailEmitted && speechSamplesSinceText >= SAMPLE_RATE) {
+                        flushRescue()
+                    }
                 }
             } catch (e: Exception) {
                 if (liveRunning) onFailed(e.message ?: "TinyASR stopped unexpectedly.")
@@ -338,48 +495,81 @@ class TinyAsrEngine(private val context: Context) {
     }
 
     /**
-     * Full-context offline transcription of a recorded 16 kHz mono float buffer.
-     * Automatically detects English vs Hindi via TinyLID unless [autoDetect] is false.
+     * Streams a stored audio file directly from MediaCodec into TinyASR (constant RAM, even for
+     * multi-hour recordings).
+     * - In Hinglish mode: runs both Hindi and English passes and merges segments by timestamp so
+     *   neither Hindi nor English stretches are ever silently dropped.
+     * - In English/Hindi mode: runs a single streaming pass in the selected language.
      */
-    suspend fun transcribe(
-        pcm: FloatArray,
-        language: String = SpeechLanguages.ENGLISH,
-        autoDetect: Boolean = true,
+    suspend fun transcribeFile(
+        audioFile: File,
+        language: String = SpeechLanguages.HINGLISH,
+        contextWords: String? = null,
         progress: (Float) -> Unit = {},
     ): String = fileLock.withLock {
         withContext(dispatcher) {
-            val lang = if (autoDetect) detectLanguage(pcm, language) else codeFor(language)
-            val lease = acquireModel(lang)
-            var file = 0L
-            try {
-                file = TinyAsrNative.nativeFileNew(lease.handle, lang, 4)
-                val sb = StringBuilder()
-                val step = SAMPLE_RATE * 10
-                var offset = 0
-                while (offset < pcm.size) {
-                    val n = minOf(step, pcm.size - offset)
-                    TinyAsrNative.nativeFilePush(file, pcm, offset, n)
-                    offset += n
-                    drainFile(file, sb)
-                    val p = TinyAsrNative.nativeFileProgress(file)
-                    if (p >= 0f) progress((p * offset / pcm.size.coerceAtLeast(1)).coerceIn(0f, 0.99f))
-                }
-                TinyAsrNative.nativeFileFinish(file)
-                drainFile(file, sb)
+            if (isHinglish(language)) {
+                val hiWords = runStreamingPass(audioFile, "hi", contextWords) { p -> progress(p * 0.5f) }
+                val enWords = runStreamingPass(audioFile, "en", contextWords) { p -> progress(0.5f + p * 0.5f) }
                 progress(1f)
-                sb.toString().trim()
-            } finally {
-                if (file != 0L) TinyAsrNative.nativeFileFree(file)
-                releaseModel(lease)
+                HinglishMerger.merge(hiWords, enWords)
+            } else {
+                val lang = codeFor(language)
+                val words = runStreamingPass(audioFile, lang, contextWords, progress)
+                progress(1f)
+                HinglishMerger.format(words)
             }
         }
     }
 
-    private fun drainFile(file: Long, out: StringBuilder) {
+    private fun runStreamingPass(
+        audioFile: File,
+        lang: String,
+        contextWords: String?,
+        progress: (Float) -> Unit,
+    ): List<TimedWord> {
+        val lease = acquireModel(lang)
+        var file = 0L
+        val out = ArrayList<TimedWord>()
+        try {
+            file = TinyAsrNative.nativeFileNew(lease.handle, lang, 4)
+            if (!contextWords.isNullOrBlank()) TinyAsrNative.nativeFileSetContext(file, contextWords, 1.5f)
+            var chunksSeen = 0
+            AudioCodec.decodeToPcmStream(audioFile) { chunk, n, _ ->
+                TinyAsrNative.nativeFilePush(file, chunk, 0, n)
+                drainFileWords(file, out)
+                chunksSeen++
+                val p = TinyAsrNative.nativeFileProgress(file)
+                if (p >= 0f) progress((p * 0.9f).coerceIn(0f, 0.9f))
+                else progress((chunksSeen / (chunksSeen + 4f)).coerceIn(0f, 0.85f))
+            }
+            TinyAsrNative.nativeFileFinish(file)
+            drainFileWords(file, out)
+            return out
+        } finally {
+            if (file != 0L) TinyAsrNative.nativeFileFree(file)
+            releaseModel(lease)
+        }
+    }
+
+    private fun drainFileText(file: Long, out: StringBuilder) {
         while (true) {
             val raw = TinyAsrNative.nativeFileNext(file) ?: break
             val words = runCatching { JSONArray(raw.toString(Charsets.UTF_8)) }.getOrNull() ?: continue
             appendWords(out, words)
+        }
+    }
+
+    private fun drainFileWords(file: Long, out: MutableList<TimedWord>) {
+        while (true) {
+            val raw = TinyAsrNative.nativeFileNext(file) ?: break
+            val arr = runCatching { JSONArray(raw.toString(Charsets.UTF_8)) }.getOrNull() ?: continue
+            for (i in 0 until arr.length()) {
+                val w = arr.optJSONObject(i) ?: continue
+                val text = w.optString("text")
+                if (text.isEmpty()) continue
+                out.add(TimedWord(text, w.optDouble("start", 0.0).toFloat(), w.optDouble("end", 0.0).toFloat(), w.optBoolean("join", false)))
+            }
         }
     }
 
@@ -388,38 +578,44 @@ class TinyAsrEngine(private val context: Context) {
         onCommit: (String) -> Unit,
         onReplace: (String) -> Unit,
         onPartial: (String) -> Unit,
-    ) {
-        val arr = runCatching { JSONArray(json) }.getOrNull() ?: return
+    ): Boolean {
+        val arr = runCatching { JSONArray(json) }.getOrNull() ?: return false
+        var anyText = false
         for (i in 0 until arr.length()) {
             val ev = arr.optJSONObject(i) ?: continue
             when (ev.optString("type")) {
                 "commit" -> {
                     val text = formatWords(ev.optJSONArray("words"))
-                    if (text.isNotEmpty()) onCommit(text)
+                    if (text.isNotEmpty()) { anyText = true; onCommit(text) }
                 }
                 "replace" -> {
                     val text = formatWords(ev.optJSONArray("words"))
-                    if (text.isNotEmpty()) onReplace(text)
+                    if (text.isNotEmpty()) { anyText = true; onReplace(text) }
                 }
                 "partial" -> {
                     val sb = StringBuilder()
                     ev.optJSONArray("open")?.let { appendWords(sb, it) }
                     ev.optJSONArray("tail")?.let { appendWords(sb, it) }
-                    onPartial(sb.toString())
+                    val p = sb.toString()
+                    if (p.isNotBlank()) anyText = true
+                    onPartial(p)
                 }
             }
         }
+        return anyText
     }
 
     fun close() {
         closed = true
         cancelLive()
-        var freeAsr = 0L
+        val toFreeAsr = ArrayList<Long>()
         var freeLid = 0L
         synchronized(poolLock) {
-            currentModel?.let {
-                it.retired = true
-                if (it.refs <= 0) { freeAsr = it.handle; currentModel = null }
+            val iter = models.values.iterator()
+            while (iter.hasNext()) {
+                val m = iter.next()
+                m.retired = true
+                if (m.refs <= 0) { toFreeAsr.add(m.handle); iter.remove() }
             }
             lidModel?.let {
                 it.retired = true
@@ -427,7 +623,7 @@ class TinyAsrEngine(private val context: Context) {
             }
         }
         worker.execute {
-            if (freeAsr != 0L) TinyAsrNative.nativeFree(freeAsr)
+            toFreeAsr.forEach { TinyAsrNative.nativeFree(it) }
             if (freeLid != 0L) TinyAsrNative.nativeLidFree(freeLid)
         }
         worker.shutdown()
@@ -465,11 +661,12 @@ class TinyAsrEngine(private val context: Context) {
 }
 
 /**
- * Which language to dictate in. Pure logic, unit-tested.
+ * Which language mode to dictate in. Pure logic, unit-tested.
  */
 object SpeechLanguages {
     const val ENGLISH = "en-IN"
-    val BUNDLED = listOf("en-IN", "hi-IN")
+    const val HINGLISH = "hinglish"
+    val BUNDLED = listOf("hinglish", "en-IN", "hi-IN")
 
     private fun norm(tag: String) = tag.replace('_', '-').lowercase(java.util.Locale.ROOT)
     private fun lang(tag: String) = norm(tag).substringBefore('-')

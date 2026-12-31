@@ -45,4 +45,21 @@ class SpeechLanguagesTest {
         assertEquals("", TinyAsrEngine.formatWords(null))
         assertEquals("", TinyAsrEngine.formatWords(JSONArray()))
     }
+
+    @Test fun hinglishMergerRescuesDroppedEnglishStretch() {
+        val hi = listOf(
+            TimedWord("आज", 0.1f, 0.4f),
+            TimedWord("meeting", 0.5f, 0.9f),
+            TimedWord("अच्छी", 1.0f, 1.4f),
+            TimedWord("थी।", 1.5f, 1.8f),
+        )
+        val en = listOf(
+            TimedWord("meeting", 0.5f, 0.9f),
+            TimedWord("We", 3.0f, 3.3f),
+            TimedWord("shipped", 3.4f, 3.8f),
+            TimedWord("the", 3.9f, 4.1f),
+            TimedWord("release.", 4.2f, 4.7f),
+        )
+        assertEquals("आज meeting अच्छी थी। We shipped the release.", HinglishMerger.merge(hi, en))
+    }
 }

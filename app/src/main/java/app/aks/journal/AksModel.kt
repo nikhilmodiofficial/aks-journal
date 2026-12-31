@@ -325,7 +325,18 @@ class AksModel(app: Application) : AndroidViewModel(app) {
     val canSpeakToText get() = engineInstalled
 
     private fun chosenSpeechLang(): String =
-        SpeechLanguages.pick(prefs.getString(PREF_SPEECH_LANG, SpeechLanguages.ENGLISH) ?: SpeechLanguages.ENGLISH, SpeechLanguages.BUNDLED)
+        SpeechLanguages.pick(prefs.getString(PREF_SPEECH_LANG, SpeechLanguages.HINGLISH) ?: SpeechLanguages.HINGLISH, SpeechLanguages.BUNDLED)
+
+    /** Top frequent words from the user's own journal entries to bias TinyASR's vocabulary. */
+    private fun journalContextWords(): String? {
+        val counts = HashMap<String, Int>()
+        for (e in _entries.value.take(60)) {
+            for (raw in "${e.title} ${e.body}".split(Regex("[^\\p{L}\\p{N}]+"))) {
+                if (raw.length in 4..24) counts[raw] = (counts[raw] ?: 0) + 1
+            }
+        }
+        return counts.entries.sortedByDescending { it.value }.take(50).joinToString(", ") { it.key }.ifBlank { null }
+    }
 
     /**
      * Speak to text using TinyASR natively on-device. AKS always records the audio itself, so
@@ -339,10 +350,15 @@ class AksModel(app: Application) : AndroidViewModel(app) {
         recorder = rec
         RecordingService.start(ctx)
         val lang = chosenSpeechLang()
-        val label = if (lang.startsWith("hi", ignoreCase = true)) "TinyASR · हिन्दी (on-device)" else "TinyASR · English (on-device)"
+        val label = when {
+            lang.equals(SpeechLanguages.HINGLISH, ignoreCase = true) -> "TinyASR · Hinglish (on-device)"
+            lang.startsWith("hi", ignoreCase = true) -> "TinyASR · हिन्दी (on-device)"
+            else -> "TinyASR · English (on-device)"
+        }
         _capture.value = Capture(CaptureMode.SpeakToText, engine = label)
         engine.startLive(
             language = lang,
+            contextWords = journalContextWords(),
             onCommit = { t -> _capture.update { it?.copy(text = appendSegment(it.text, t), partial = "") } },
             onReplace = { full -> _capture.update { it?.copy(text = full, partial = "") } },
             onPartial = { p -> _capture.update { it?.copy(partial = p) } },
@@ -426,8 +442,8 @@ class AksModel(app: Application) : AndroidViewModel(app) {
         _converting.update { it + (id to 0f) }
         try {
             tmp.writeBytes(clip); clip.fill(0)
-            val pcm = AudioCodec.decodeToPcm(tmp); tmp.delete()
-            val text = engine.transcribe(pcm, chosenSpeechLang()) { p -> _converting.update { it + (id to p) } }.trim()
+            val text = engine.transcribeFile(tmp, chosenSpeechLang(), journalContextWords()) { p -> _converting.update { it + (id to p) } }.trim()
+            tmp.delete()
             if (text.isBlank()) { say("No words were found in that recording, so the audio was kept."); return false }
             // Re-read now: the text may have been edited during the minutes this took.
             val ok = write {

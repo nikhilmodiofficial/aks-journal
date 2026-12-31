@@ -161,12 +161,36 @@ Java_app_aks_journal_TinyAsrNative_nativeSessionFinish(
 }
 
 JNIEXPORT void JNICALL
+Java_app_aks_journal_TinyAsrNative_nativeSessionSetContext(
+    JNIEnv *env, jclass cls, jlong sessionHandle, jstring wordsStr, jfloat score
+) {
+    (void)cls;
+    tinyasr_session *s = (tinyasr_session *)(uintptr_t)sessionHandle;
+    if (s == NULL) return;
+    const char *w = wordsStr ? (*env)->GetStringUTFChars(env, wordsStr, NULL) : NULL;
+    tinyasr_session_set_context(s, w, NULL, NULL, score);
+    if (w != NULL) (*env)->ReleaseStringUTFChars(env, wordsStr, w);
+}
+
+JNIEXPORT void JNICALL
 Java_app_aks_journal_TinyAsrNative_nativeSessionFree(
     JNIEnv *env, jclass cls, jlong sessionHandle
 ) {
     (void)env;
     (void)cls;
     tinyasr_session_free((tinyasr_session *)(uintptr_t)sessionHandle);
+}
+
+JNIEXPORT void JNICALL
+Java_app_aks_journal_TinyAsrNative_nativeFileSetContext(
+    JNIEnv *env, jclass cls, jlong fileHandle, jstring wordsStr, jfloat score
+) {
+    (void)cls;
+    tinyasr_file *f = (tinyasr_file *)(uintptr_t)fileHandle;
+    if (f == NULL) return;
+    const char *w = wordsStr ? (*env)->GetStringUTFChars(env, wordsStr, NULL) : NULL;
+    tinyasr_file_set_context(f, w, NULL, NULL, score);
+    if (w != NULL) (*env)->ReleaseStringUTFChars(env, wordsStr, w);
 }
 
 JNIEXPORT jlong JNICALL

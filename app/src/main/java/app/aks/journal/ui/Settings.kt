@@ -122,16 +122,19 @@ fun SettingsScreen(model: AksModel, host: Host, nav: Nav) {
                 Line("Speak to text", if (engineReady) "Powered by TinyASR, built natively into AKS on this phone. Works 100% offline with no Google or cloud speech services."
                     else "Not available in this build. Voice notes still work.")
                 if (engineReady) {
-                    var lang by remember { mutableStateOf(p.getString(PREF_SPEECH_LANG, "en-IN") ?: "en-IN") }
+                    var lang by remember { mutableStateOf(p.getString(PREF_SPEECH_LANG, "hinglish") ?: "hinglish") }
                     Text("Speech language", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("en-IN" to "English", "hi-IN" to "हिन्दी").forEach { (k, label) ->
+                        listOf("hinglish" to "Hinglish", "en-IN" to "English", "hi-IN" to "हिन्दी").forEach { (k, label) ->
                             Pick(selected = lang == k, onClick = { lang = k; p.edit().putString(PREF_SPEECH_LANG, k).apply() }, label = label)
                         }
                     }
-                    Text(if (lang == "hi-IN") "Used for live speak-to-text (Devanagari). Saved voice notes automatically detect English vs Hindi."
-                        else "Used for live speak-to-text. Saved voice notes automatically detect English vs Hindi.",
+                    Text(when (lang) {
+                        "hinglish" -> "Captures mixed Hindi + English: runs Hindi live with an automatic English silent-drop rescue, and merges both models on saved voice notes."
+                        "hi-IN" -> "Uses the bundled TinyASR Hindi model (Devanagari) for live speak-to-text and voice notes."
+                        else -> "Uses the bundled TinyASR English model for live speak-to-text and voice notes."
+                    },
                         style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
                     Spacer(Modifier.height(8.dp))
                 }
