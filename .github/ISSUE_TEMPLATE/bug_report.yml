@@ -1,0 +1,39 @@
+name: Bug report
+description: Report a bug or unexpected behavior in AKS
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! **Never paste real personal journal entries or sensitive transcripts here.**
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open AKS
+        2. Tap ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device & Android version
+      placeholder: e.g. Pixel 8, Android 15
+    validations:
+      required: true
+  - type: input
+    id: app-version
+    attributes:
+      label: AKS version
+      placeholder: e.g. 1.2.0
+    validations:
+      required: true

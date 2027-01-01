@@ -1,0 +1,25 @@
+name: Feature request
+description: Suggest an improvement that respects AKS's 100% offline privacy model
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or motivation
+      description: What are you trying to do that AKS doesn't support yet?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How should this work from the user's perspective?
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy-check
+    attributes:
+      label: Offline & privacy alignment
+      options:
+        - label: This feature can work 100% offline with zero internet permissions and zero cloud AI.
+          required: true

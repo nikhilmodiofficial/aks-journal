@@ -1,49 +1,45 @@
-# AKS privacy policy
+# AKS Privacy Policy
 
-Last updated: 31 October 2026
+Last updated: 1 January 2027
 
-AKS is a personal journal for Android that works offline. It has no account, cloud sync, analytics, advertising, crash reporting, subscription or upload service.
+AKS is a private, open-source journal for Android that works 100% offline. It has no account, cloud sync, analytics, advertising, crash reporting, subscription, or remote server.
 
 ## What is stored, and where
 
-Entries (title, text, date, mood, tags) are kept in an encrypted SQLCipher database. Voice recordings are kept as AES-256-GCM encrypted files. Both live in AKS's private app storage. The keys are protected by Android Keystore and never leave the phone. Android cloud backup and device-to-device transfer are switched off for AKS.
+Entries (title, text, date, mood, tags) are stored in an encrypted SQLCipher database. Voice recordings are stored as AES-256-GCM encrypted files. Both live exclusively in AKS's private app storage. Encryption keys are protected by Android Keystore and never leave your phone. Android cloud backup and device-to-device transfer are disabled for AKS.
 
-## Microphone and speech
+## Microphone and speech recognition
 
-The microphone is used only while the recording screen is open. Speak-to-text uses the phone's on-device recogniser when the phone has one; AKS never falls back to an online recogniser. Converting voice notes to text uses the Shruti speech engine, which is built into AKS.
+The microphone is used only while you actively record a voice note or live speak-to-text entry. All speech recognition runs natively on your phone using the bundled **TinyASR** engine (English, Hindi, Hinglish mode, TinyLID, Silero VAD, and TinyPar). AKS does not use Google Speech Services, ML Kit, or any cloud speech API.
 
 ## No internet access
 
-AKS does not have Android's internet permission. It cannot send or receive anything over the network, and it never downloads anything. Everything it uses, including its speech and search models, is inside the app.
+AKS does not hold Android's `INTERNET`, `ACCESS_NETWORK_STATE`, or `ACCESS_WIFI_STATE` permissions. It cannot send or receive anything over the network, and it never downloads models or updates at runtime. Everything it needs ships inside the APK.
 
-## Search, related entries and snapshot
+## Search, related entries, and snapshot
 
-Searching by meaning uses a small model inside AKS that turns passages of your entries into numbers. Those numbers are stored in the same encrypted database as your entries and are deleted with them. Your writing snapshot is worked out on the phone each time you open it. AKS records nothing about how you use it.
+Searching by meaning uses a small static embedding model (`potion-base-8M`) bundled inside AKS. Passage vectors are stored in the same encrypted SQLCipher database as your entries and are deleted whenever an entry is deleted. Answers are always your own words; nothing is generated. Your writing snapshot is computed locally on demand; AKS records no telemetry about how you use the app.
 
-## Sharing
+## Sharing and copying
 
-If you share or copy an entry, its title and text go to the app you choose or to the clipboard. From there, that app's privacy rules apply. AKS never shares anything by itself.
+When you explicitly share or copy an entry, only its title and text go to the app you pick or to the system clipboard (marked sensitive on Android 13+). From there, that app's privacy rules apply. AKS never shares anything on its own.
 
 ## Reminders
 
-The daily reminder stores only the time you chose and the date of your latest entry, so it can stay quiet on days you have written. Its notification never contains anything you wrote.
+The daily reminder stores only the time you chose and the date of your latest entry, so it stays quiet on days you have already written. Notifications never show entry text.
 
 ## Reading aloud
 
-AKS uses only text-to-speech voices installed on your phone that need no internet.
+AKS uses only offline text-to-speech voices already installed on your phone.
 
 ## Exports and backups
 
-Exports (PDF, Word, text, audio) are ordinary files written where you choose and are not encrypted. Backups are encrypted with a password you choose (AES-256-GCM, key derived with PBKDF2-HMAC-SHA256, 600,000 rounds). AKS does not store the password and cannot recover it.
+Document exports (PDF, DOCX, TXT) and exported audio files are saved where you choose and are **not** encrypted. Backups (`.aksbackup`) are encrypted with your password (AES-256-GCM, PBKDF2-HMAC-SHA256 with 600,000 rounds). AKS cannot recover a forgotten backup password.
 
 ## Deleting
 
-You can delete one entry, one recording, or everything from Settings. Deleted data cannot be recovered without a backup.
+You can delete a single entry, remove only its audio, or wipe everything in Settings. Deleted data cannot be recovered unless you have a backup.
 
-## Children
+## Children & Other Policies
 
-AKS does not collect data from anyone, including children. Nothing is transmitted to the developer.
-
-## Not applicable
-
-AKS has no cookies, website, payments, refunds, marketing emails or user accounts, so policies for those do not apply.
+AKS collects zero data from anyone, including children. It has no website, cookies, payments, or user accounts.
