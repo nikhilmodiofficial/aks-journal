@@ -31,8 +31,8 @@ android {
         applicationId = "app.aks.journal"
         minSdk = 31
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.2.0"
+        versionCode = 5
+        versionName = "1.2.1"
     }
 
     externalNativeBuild {

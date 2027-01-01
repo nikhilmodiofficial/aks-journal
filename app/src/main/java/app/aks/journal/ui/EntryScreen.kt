@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -113,6 +114,16 @@ fun EntryScreen(model: AksModel, host: Host, nav: Nav, route: Route.Open) {
             IconButton(onClick = { nav.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
             Text(DateFormat.getDateTimeInstance(DateFormat.LONG, DateFormat.SHORT).format(Date(base.createdAt)),
                 style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+            if (model.canSpeakToText) {
+                IconButton(onClick = {
+                    val e = current()
+                    if (saved != null || !e.isEmpty) model.save(e)
+                    host.withMicrophone {
+                        model.startSpeakToText(appendToEntryId = draftId)
+                        if (model.capture.value != null) nav.go(Route.Capture)
+                    }
+                }) { Icon(Icons.Outlined.Mic, contentDescription = "Speak to add text") }
+            }
             IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, contentDescription = "More") }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 DropdownMenuItem(text = { Text("Share…") }, onClick = { menu = false; doShare("share") })
@@ -135,8 +146,10 @@ fun EntryScreen(model: AksModel, host: Host, nav: Nav, route: Route.Open) {
             Spacer(Modifier.height(12.dp))
             if (base.hasAudio) AudioCard(
                 e = base, playing = playing == base.id, progress = converting[base.id], engineReady = engineReady,
+                defaultLang = model.prefs.getString(PREF_SPEECH_LANG, app.aks.journal.SpeechLanguages.HINGLISH) ?: app.aks.journal.SpeechLanguages.HINGLISH,
                 onPlay = { model.togglePlay(base.id) },
-                onConvert = { remove -> model.transcribe(base.id, remove) },
+                onConvert = { remove, lang -> model.transcribe(base.id, remove, lang) },
+                onCancel = { model.cancelTranscribe(base.id) },
                 onRemove = { confirm = "audio" },
             )
             Spacer(Modifier.height(8.dp))
@@ -217,7 +230,18 @@ const val PREF_SHARE_SEEN = "share_notice_seen"
 val MIME = mapOf("pdf" to "application/pdf", "docx" to "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "txt" to "text/plain")
 
 @Composable
-private fun AudioCard(e: Entry, playing: Boolean, progress: Float?, engineReady: Boolean, onPlay: () -> Unit, onConvert: (Boolean) -> Unit, onRemove: () -> Unit) {
+private fun AudioCard(
+    e: Entry,
+    playing: Boolean,
+    progress: Float?,
+    engineReady: Boolean,
+    defaultLang: String,
+    onPlay: () -> Unit,
+    onConvert: (Boolean, String) -> Unit,
+    onCancel: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    var chosenLang by remember(e.id, defaultLang) { mutableStateOf(defaultLang) }
     Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceVariant,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant), modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
         Column(Modifier.padding(16.dp)) {
@@ -230,15 +254,26 @@ private fun AudioCard(e: Entry, playing: Boolean, progress: Float?, engineReady:
             }
             if (progress != null) {
                 Spacer(Modifier.height(12.dp))
-                Text("Turning your voice into text, on this phone…", style = MaterialTheme.typography.labelMedium)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Turning your voice into text, on this phone…", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                    TextButton(onClick = onCancel) { Text("Cancel") }
+                }
                 Spacer(Modifier.height(6.dp))
                 LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.tertiary)
             } else {
                 if (!engineReady) Text("This build of AKS is missing its offline speech engine, so it can't turn recordings into text.", style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 10.dp))
+                if (engineReady) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("hinglish" to "Hinglish", "en-IN" to "English", "hi-IN" to "हिन्दी").forEach { (k, label) ->
+                            Pick(selected = chosenLang == k, onClick = { chosenLang = k }, label = label)
+                        }
+                    }
+                }
                 FlowRow(Modifier.padding(top = 4.dp)) {
-                    if (engineReady) TextButton(onClick = { onConvert(false) }) { Text("Turn into text") }
-                    if (engineReady) TextButton(onClick = { onConvert(true) }) { Text("Turn into text, delete audio") }
+                    if (engineReady) TextButton(onClick = { onConvert(false, chosenLang) }) { Text("Turn into text") }
+                    if (engineReady) TextButton(onClick = { onConvert(true, chosenLang) }) { Text("Turn into text, delete audio") }
                     TextButton(onClick = onRemove) { Text("Delete audio", color = MaterialTheme.colorScheme.error) }
                 }
             }

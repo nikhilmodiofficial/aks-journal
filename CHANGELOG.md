@@ -2,6 +2,18 @@
 
 All notable changes to AKS are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.2.1] - 2027-01-01
+
+### Added
+- **Cross-script Hinglish search (`Search.kt` + DB v4 FTS rebuild):** Roman Hinglish queries (*"papa ki tabiyat"*, *"aaj subah"*) now match Devanagari transcripts and vice versa.
+- **Optional Roman Hinglish output (`HinglishScript.toRoman`):** Toggle between `Devanagari + English` and `Roman (aaj meeting)` in Settings → Speech for easier editing on English keyboards.
+- **Pause & Resume recording** on `CaptureScreen` (freezes timer and mic capture without ending the entry).
+- **Continue speaking** microphone button inside `EntryScreen` to dictate additional thoughts into any existing entry.
+- **Per-recording language picker (`Hinglish` | `English` | `हिन्दी`)** right on the voice-note card.
+- **Background foreground service (`dataSync`) + Cancel button** for long voice-note transcriptions so Android doesn't kill them in the background.
+- **Warming-up indicator** on `CaptureScreen` and **live open-turn TinyLID tracking** to eliminate the Devanagari → English partial flicker.
+- **Clearer screenshot-protection copy** in the first-run tour and Settings → Privacy.
+
 ## [1.2.0] - 2027-01-01
 
 ### Added

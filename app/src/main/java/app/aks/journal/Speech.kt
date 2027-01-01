@@ -448,6 +448,8 @@ class TinyAsrEngine(private val context: Context) {
     fun startLive(
         language: String,
         contextWords: String? = null,
+        romanizeHinglish: Boolean = false,
+        onStatus: (String, Boolean) -> Unit = { _, _ -> },
         onCommit: (String) -> Unit,
         onReplace: (String) -> Unit,
         onPartial: (String) -> Unit,
@@ -459,12 +461,16 @@ class TinyAsrEngine(private val context: Context) {
         val queue = LinkedBlockingQueue<FloatArray>().also { liveQueue = it }
         val done = CompletableDeferred<Unit>().also { liveDone = it }
         val lowCpu = Runtime.getRuntime().availableProcessors() <= 6
+        val needsWarmup = synchronized(poolLock) {
+            if (hinglish) !models.containsKey("hi") || !models.containsKey("en") else !models.containsKey(lang)
+        }
+        if (needsWarmup) onStatus("Warming up offline speech engine…", true)
         liveRunning = true
         liveThread = Thread {
             if (hinglish) {
-                runDualLiveLoop(queue, done, lowCpu, contextWords, onCommit, onPartial, onFailed)
+                runDualLiveLoop(queue, done, lowCpu, contextWords, romanizeHinglish, onStatus, onCommit, onPartial, onFailed)
             } else {
-                runSingleLiveLoop(lang, queue, done, lowCpu, contextWords, onCommit, onReplace, onPartial, onFailed)
+                runSingleLiveLoop(lang, queue, done, lowCpu, contextWords, onStatus, onCommit, onReplace, onPartial, onFailed)
             }
         }.apply { name = "aks-tinyasr-live"; start() }
     }
@@ -475,6 +481,7 @@ class TinyAsrEngine(private val context: Context) {
         done: CompletableDeferred<Unit>,
         lowCpu: Boolean,
         contextWords: String?,
+        onStatus: (String, Boolean) -> Unit,
         onCommit: (String) -> Unit,
         onReplace: (String) -> Unit,
         onPartial: (String) -> Unit,
@@ -487,6 +494,7 @@ class TinyAsrEngine(private val context: Context) {
             session = TinyAsrNative.nativeSessionNew(lease.handle, lang, 4, lowCpu)
             val ctx = if (lang == "hi") mergeHinglishContext(contextWords) else contextWords
             if (!ctx.isNullOrBlank()) TinyAsrNative.nativeSessionSetContext(session, ctx, 1.2f)
+            onStatus("", false)
             while (true) {
                 val chunk = try { queue.take() } catch (_: InterruptedException) { break }
                 if (chunk.isEmpty()) break
@@ -512,6 +520,8 @@ class TinyAsrEngine(private val context: Context) {
         done: CompletableDeferred<Unit>,
         lowCpu: Boolean,
         contextWords: String?,
+        romanizeHinglish: Boolean,
+        onStatus: (String, Boolean) -> Unit,
         onCommit: (String) -> Unit,
         onPartial: (String) -> Unit,
         onFailed: (String) -> Unit,
@@ -527,6 +537,7 @@ class TinyAsrEngine(private val context: Context) {
             enSession = TinyAsrNative.nativeSessionNew(enLease.handle, "en", 2, true)
             TinyAsrNative.nativeSessionSetContext(hiSession, mergeHinglishContext(contextWords), 1.2f)
             if (!contextWords.isNullOrBlank()) TinyAsrNative.nativeSessionSetContext(enSession, contextWords, 1.2f)
+            onStatus("", false)
 
             val turnCap = SAMPLE_RATE * 15
             val turnBuf = FloatArray(turnCap)
@@ -540,9 +551,19 @@ class TinyAsrEngine(private val context: Context) {
             var enPartialWords: List<TimedWord> = emptyList()
             var waitSamples = 0
             val maxWaitSamples = SAMPLE_RATE * 6 / 10 // 600 ms window for sibling EOU alignment
+            var liveTurnLang: String? = null
+            var lastLidSamples = 0
+            val lidStepSamples = SAMPLE_RATE * 12 / 10 // Re-check open turn language every ~1.2 s
+
+            fun formatOut(s: String): String = if (romanizeHinglish) HinglishScript.toRoman(s) else s
 
             fun emitPartial() {
-                onPartial(if (hiPartial.isNotBlank()) hiPartial else enPartial)
+                val chosen = when {
+                    liveTurnLang == "en" && enPartial.isNotBlank() -> enPartial
+                    hiPartial.isNotBlank() -> hiPartial
+                    else -> enPartial
+                }
+                onPartial(formatOut(chosen))
             }
 
             fun reconcileTurn(finalFlush: Boolean) {
@@ -554,13 +575,13 @@ class TinyAsrEngine(private val context: Context) {
                 }
                 val lid = if (turnLen >= SAMPLE_RATE / 2) detectLanguageWithProb(turnBuf.copyOf(turnLen)) else null
                 val chosen = HinglishMerger.arbitrateTurn(hiCand, enCand, lid?.first, lid?.second ?: 0f)
-                val text = HinglishMerger.format(chosen)
+                val text = formatOut(HinglishMerger.format(chosen))
                 if (text.isNotEmpty()) onCommit(text)
                 pendingHi.clear()
                 pendingEn.clear()
                 hiPartial = ""; enPartial = ""
                 hiPartialWords = emptyList(); enPartialWords = emptyList()
-                turnLen = 0; waitSamples = 0
+                turnLen = 0; waitSamples = 0; liveTurnLang = null; lastLidSamples = 0
                 onPartial("")
             }
 
@@ -576,6 +597,17 @@ class TinyAsrEngine(private val context: Context) {
                     System.arraycopy(turnBuf, turnLen - keep, turnBuf, 0, keep)
                     System.arraycopy(chunk, 0, turnBuf, keep, chunk.size)
                     turnLen = turnCap
+                }
+
+                if (turnLen >= lidStepSamples && (turnLen - lastLidSamples) >= lidStepSamples) {
+                    lastLidSamples = turnLen
+                    val liveLid = detectLanguageWithProb(turnBuf.copyOf(turnLen))
+                    if (liveLid != null) {
+                        when {
+                            liveLid.first == "en" && liveLid.second >= 0.62f -> liveTurnLang = "en"
+                            liveLid.first == "hi" && liveLid.second >= 0.55f -> liveTurnLang = "hi"
+                        }
+                    }
                 }
 
                 val hiRaw = TinyAsrNative.nativeSessionPush(hiSession, chunk, chunk.size)
@@ -665,22 +697,28 @@ class TinyAsrEngine(private val context: Context) {
         audioFile: File,
         language: String = SpeechLanguages.HINGLISH,
         contextWords: String? = null,
+        romanizeHinglish: Boolean = false,
         progress: (Float) -> Unit = {},
     ): String = fileLock.withLock {
         withContext(dispatcher) {
+            val activeJob = coroutineContext[kotlinx.coroutines.Job]
+            val checkActive = { if (activeJob?.isActive == false) throw kotlinx.coroutines.CancellationException() }
             if (isHinglish(language)) {
-                val hiWords = runStreamingPass(audioFile, "hi", mergeHinglishContext(contextWords)) { p -> progress(p * 0.45f) }
-                val enWords = runStreamingPass(audioFile, "en", contextWords) { p -> progress(0.45f + p * 0.45f) }
+                val hiWords = runStreamingPass(audioFile, "hi", mergeHinglishContext(contextWords), checkActive) { p -> progress(p * 0.45f) }
+                checkActive()
+                val enWords = runStreamingPass(audioFile, "en", contextWords, checkActive) { p -> progress(0.45f + p * 0.45f) }
+                checkActive()
                 val merged = HinglishMerger.merge(hiWords, enWords) { startSec, endSec ->
+                    checkActive()
                     val slice = runCatching { AudioCodec.decodeWindow(audioFile, startSec, endSec) }.getOrNull()
                     if (slice != null && slice.size >= SAMPLE_RATE / 2) detectLanguageWithProb(slice) else null
                 }
                 progress(1f)
-                merged
+                if (romanizeHinglish) HinglishScript.toRoman(merged) else merged
             } else {
                 val lang = codeFor(language)
                 val ctx = if (lang == "hi") mergeHinglishContext(contextWords) else contextWords
-                val words = runStreamingPass(audioFile, lang, ctx, progress)
+                val words = runStreamingPass(audioFile, lang, ctx, checkActive, progress)
                 progress(1f)
                 HinglishMerger.format(words)
             }
@@ -691,6 +729,7 @@ class TinyAsrEngine(private val context: Context) {
         audioFile: File,
         lang: String,
         contextWords: String?,
+        checkActive: () -> Unit,
         progress: (Float) -> Unit,
     ): List<TimedWord> {
         val lease = acquireModel(lang)
@@ -701,6 +740,7 @@ class TinyAsrEngine(private val context: Context) {
             if (!contextWords.isNullOrBlank()) TinyAsrNative.nativeFileSetContext(file, contextWords, 1.2f)
             var chunksSeen = 0
             AudioCodec.decodeToPcmStream(audioFile) { chunk, n, _ ->
+                checkActive()
                 TinyAsrNative.nativeFilePush(file, chunk, 0, n)
                 drainFileWords(file, out)
                 chunksSeen++
@@ -708,6 +748,7 @@ class TinyAsrEngine(private val context: Context) {
                 if (p >= 0f) progress((p * 0.9f).coerceIn(0f, 0.9f))
                 else progress((chunksSeen / (chunksSeen + 4f)).coerceIn(0f, 0.85f))
             }
+            checkActive()
             TinyAsrNative.nativeFileFinish(file)
             drainFileWords(file, out)
             return out

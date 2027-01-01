@@ -5,11 +5,14 @@ import android.net.Uri
 import android.os.StatFs
 import android.speech.tts.TextToSpeech
 import app.aks.journal.ui.Nav
+import app.aks.journal.ui.PREF_HINGLISH_ROMAN
 import app.aks.journal.ui.PREF_THEME
 import app.aks.journal.ui.PREF_SPEECH_LANG
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -25,6 +28,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.OutputStream
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 enum class CaptureMode { Voice, SpeakToText }
 
@@ -37,6 +41,11 @@ data class Capture(
     val saving: Boolean = false,
     /** Some speech may be missing from the text (an engine stopped mid-way). The audio is then kept. */
     val gap: Boolean = false,
+    val warming: Boolean = false,
+    val paused: Boolean = false,
+    val pausedAtMs: Long = 0L,
+    val totalPausedMs: Long = 0L,
+    val appendToEntryId: String? = null,
 )
 
 data class Storage(val audioBytes: Long, val voiceOnly: Int, val freeBytes: Long)
@@ -48,6 +57,7 @@ class AksModel(app: Application) : AndroidViewModel(app) {
     val prefs = ReminderScheduler.prefs(ctx)
     val engine = TinyAsrEngine(ctx)
     private var recorder: Recorder? = null
+    private val transcribeJobs = ConcurrentHashMap<String, Job>()
     private var tts: TextToSpeech? = null
     private val player = Player()
 
@@ -327,6 +337,8 @@ class AksModel(app: Application) : AndroidViewModel(app) {
     private fun chosenSpeechLang(): String =
         SpeechLanguages.pick(prefs.getString(PREF_SPEECH_LANG, SpeechLanguages.HINGLISH) ?: SpeechLanguages.HINGLISH, SpeechLanguages.BUNDLED)
 
+    private fun romanizeHinglish(): Boolean = prefs.getBoolean(PREF_HINGLISH_ROMAN, false)
+
     /** Top frequent words from the user's own journal entries to bias TinyASR's vocabulary. */
     private fun journalContextWords(): String? {
         val counts = HashMap<String, Int>()
@@ -341,8 +353,9 @@ class AksModel(app: Application) : AndroidViewModel(app) {
     /**
      * Speak to text using TinyASR natively on-device. AKS always records the audio itself, so
      * nothing said is ever lost, and streams PCM directly into TinyASR for live transcription.
+     * When [appendToEntryId] is set, newly dictated words are appended to that existing entry.
      */
-    fun startSpeakToText(): Boolean {
+    fun startSpeakToText(appendToEntryId: String? = null): Boolean {
         if (_capture.value != null) return true
         if (!canSpeakToText) return false
         val rec = runCatching { Recorder(ctx.cacheDir).also { it.start() } }
@@ -355,20 +368,55 @@ class AksModel(app: Application) : AndroidViewModel(app) {
             lang.startsWith("hi", ignoreCase = true) -> "TinyASR · हिन्दी (on-device)"
             else -> "TinyASR · English (on-device)"
         }
-        _capture.value = Capture(CaptureMode.SpeakToText, engine = label)
+        _capture.value = Capture(CaptureMode.SpeakToText, engine = label, appendToEntryId = appendToEntryId)
         engine.startLive(
             language = lang,
             contextWords = journalContextWords(),
+            romanizeHinglish = romanizeHinglish(),
+            onStatus = { status, warming ->
+                _capture.update { c ->
+                    c?.copy(
+                        warming = warming,
+                        engine = when {
+                            warming -> status
+                            c.paused -> "Paused · tap Resume to continue"
+                            else -> label
+                        },
+                    )
+                }
+            },
             onCommit = { t -> _capture.update { it?.copy(text = appendSegment(it.text, t), partial = "") } },
             onReplace = { full -> _capture.update { it?.copy(text = full, partial = "") } },
             onPartial = { p -> _capture.update { it?.copy(partial = p) } },
             onFailed = { why ->
                 rec.onPcm = null
-                _capture.update { it?.copy(gap = true, partial = "", engine = "TinyASR stopped: $why. Still recording; the rest is kept as audio.") }
+                _capture.update { it?.copy(gap = true, warming = false, partial = "", engine = "TinyASR stopped: $why. Still recording; the rest is kept as audio.") }
             },
         )
         rec.onPcm = engine::feed
         return true
+    }
+
+    /** Pauses or resumes the active voice note or live dictation without ending the entry. */
+    fun togglePauseCapture() {
+        val cap = _capture.value ?: return
+        if (cap.saving) return
+        val rec = recorder ?: return
+        val now = System.currentTimeMillis()
+        if (!cap.paused) {
+            rec.pause()
+            _capture.update { it?.copy(paused = true, pausedAtMs = now, engine = "Paused · tap Resume to continue") }
+        } else {
+            val delta = if (cap.pausedAtMs > 0L) (now - cap.pausedAtMs).coerceAtLeast(0L) else 0L
+            rec.resume()
+            val resumedLabel = if (cap.mode == CaptureMode.Voice) "Recording on this phone"
+            else when {
+                chosenSpeechLang().equals(SpeechLanguages.HINGLISH, ignoreCase = true) -> "TinyASR · Hinglish (on-device)"
+                chosenSpeechLang().startsWith("hi", ignoreCase = true) -> "TinyASR · हिन्दी (on-device)"
+                else -> "TinyASR · English (on-device)"
+            }
+            _capture.update { it?.copy(paused = false, pausedAtMs = 0L, totalPausedMs = it.totalPausedMs + delta, engine = resumedLabel) }
+        }
     }
 
     private fun appendSegment(existing: String, next: String): String {
@@ -393,6 +441,25 @@ class AksModel(app: Application) : AndroidViewModel(app) {
             }
             val now = _capture.value ?: cap
             val text = Tidy.join(now.text, now.partial).trim()
+            val appendId = cap.appendToEntryId
+            if (appendId != null) {
+                pcm?.delete()
+                if (text.isNotBlank()) {
+                    write {
+                        val cur = db.get(appendId)
+                        if (cur != null) {
+                            db.save(cur.copy(body = join(cur.body, text), fromVoice = true, updatedAt = System.currentTimeMillis()))
+                        } else {
+                            db.save(Entry(id = appendId, createdAt = cap.startedAt, body = text, fromVoice = true))
+                        }
+                    }
+                    reload()
+                } else {
+                    say("No new words were caught.")
+                }
+                withContext(Dispatchers.Main) { onSaved(appendId); _capture.value = null }
+                return@io
+            }
             // Speak to text keeps only the words, unless some may be missing: then the audio stays too.
             val keepAudio = cap.mode == CaptureMode.Voice || text.isBlank() || now.gap
             var e = Entry(createdAt = cap.startedAt, body = text, fromVoice = text.isNotBlank())
@@ -422,19 +489,45 @@ class AksModel(app: Application) : AndroidViewModel(app) {
     // ---- Voice to text, and freeing space ------------------------------------------------
 
     /** Transcribes a saved voice note offline. With [removeAudio], deletes the recording afterwards. */
-    fun transcribe(id: String, removeAudio: Boolean) = io { transcribeNow(id, removeAudio) }
+    fun transcribe(id: String, removeAudio: Boolean, language: String? = null) {
+        transcribeJobs[id]?.cancel()
+        val job = viewModelScope.launch(Dispatchers.IO) {
+            RecordingService.startTranscribing(ctx)
+            try {
+                transcribeNow(id, removeAudio, language)
+            } catch (_: CancellationException) {
+                say("Transcription cancelled.")
+            } catch (e: Exception) {
+                say(e.message ?: "Something went wrong. Please try again.")
+            } finally {
+                transcribeJobs.remove(id)
+                RecordingService.stopTranscribing(ctx)
+            }
+        }
+        transcribeJobs[id] = job
+    }
+
+    /** Cancels an in-progress voice-note transcription immediately. */
+    fun cancelTranscribe(id: String) {
+        transcribeJobs.remove(id)?.cancel()
+    }
 
     /** Converts every voice note that has no text yet, then removes its audio. */
     fun convertAllVoiceNotes() = io {
         val targets = _entries.value.filter { it.hasAudio && it.body.isBlank() }
         if (targets.isEmpty()) { say("All your recordings already have text."); return@io }
         var freed = 0L; var done = 0
-        for (e in targets) runCatching { transcribeNow(e.id, removeAudio = true) }.onSuccess { if (it) { done++; freed += e.audioBytes } }
+        RecordingService.startTranscribing(ctx)
+        try {
+            for (e in targets) runCatching { transcribeNow(e.id, removeAudio = true, language = null) }.onSuccess { if (it) { done++; freed += e.audioBytes } }
+        } finally {
+            RecordingService.stopTranscribing(ctx)
+        }
         val left = targets.size - done
         say("Turned $done of ${targets.size} recordings into text and freed ${formatBytes(freed)}." + if (left > 0) " $left kept as audio: no clear words were found in them." else "")
     }
 
-    private suspend fun transcribeNow(id: String, removeAudio: Boolean): Boolean {
+    private suspend fun transcribeNow(id: String, removeAudio: Boolean, language: String?): Boolean {
         check(engineInstalled) { "The offline TinyASR speech engine is missing from this build of AKS." }
         if (db.get(id) == null) return false
         val clip = audio.read(id) ?: error("This recording could not be read.")
@@ -442,7 +535,10 @@ class AksModel(app: Application) : AndroidViewModel(app) {
         _converting.update { it + (id to 0f) }
         try {
             tmp.writeBytes(clip); clip.fill(0)
-            val text = engine.transcribeFile(tmp, chosenSpeechLang(), journalContextWords()) { p -> _converting.update { it + (id to p) } }.trim()
+            val lang = language ?: chosenSpeechLang()
+            val text = engine.transcribeFile(tmp, lang, journalContextWords(), romanizeHinglish()) { p ->
+                _converting.update { it + (id to p) }
+            }.trim()
             tmp.delete()
             if (text.isBlank()) { say("No words were found in that recording, so the audio was kept."); return false }
             // Re-read now: the text may have been edited during the minutes this took.

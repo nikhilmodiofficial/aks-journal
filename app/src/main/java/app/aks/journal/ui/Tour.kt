@@ -40,6 +40,7 @@ private val STEPS = listOf(
     Step("A journal only you can read.", listOf(
         Icons.Outlined.Lock to "Everything stays on this phone, encrypted. No account, no cloud, no ads.",
         Icons.Outlined.Shield to "Turn on App lock in Settings to ask for your fingerprint when AKS opens.",
+        Icons.Outlined.Shield to "Screenshots are blocked by default for privacy — you can change this anytime in Settings › Privacy.",
     )),
     Step("Three ways to capture a thought.", listOf(
         Icons.Filled.Mic to "Voice note records your voice. Turn it into text whenever you like.",

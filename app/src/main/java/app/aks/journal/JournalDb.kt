@@ -45,7 +45,7 @@ class JournalDb(context: Context) {
 
     init {
         System.loadLibrary("sqlcipher")
-        val callback = object : SupportSQLiteOpenHelper.Callback(3) {
+        val callback = object : SupportSQLiteOpenHelper.Callback(4) {
             override fun onCreate(db: SupportSQLiteDatabase) {
                 db.execSQL(
                     """CREATE TABLE entries (id TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
@@ -59,6 +59,7 @@ class JournalDb(context: Context) {
             override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
                 if (oldVersion < 2) createV2(db)
                 if (oldVersion < 3) createV3(db)
+                if (oldVersion < 4) rebuildFts(db)
             }
         }
         val config = SupportSQLiteOpenHelper.Configuration.builder(context).name("aks.db").callback(callback).build()
@@ -72,6 +73,18 @@ class JournalDb(context: Context) {
 
     private fun createV3(db: SupportSQLiteDatabase) {
         db.execSQL("CREATE TABLE search_checks (id INTEGER PRIMARY KEY AUTOINCREMENT, question TEXT NOT NULL, entry_id TEXT NOT NULL)")
+    }
+
+    private fun rebuildFts(db: SupportSQLiteDatabase) {
+        db.execSQL("DELETE FROM entries_fts")
+        db.query("SELECT rowid, title, body, tags FROM entries").use { c ->
+            while (c.moveToNext()) {
+                val docId = c.getLong(0)
+                val tags = c.getString(3).replace(',', ' ')
+                val norm = Search.normalize("${c.getString(1)} ${c.getString(2)} $tags")
+                db.execSQL("INSERT INTO entries_fts(docid, norm) VALUES (?, ?)", arrayOf<Any>(docId, norm))
+            }
+        }
     }
 
     fun all(): List<Entry> = db.query("SELECT * FROM entries ORDER BY created_at DESC").use { c -> buildList { while (c.moveToNext()) add(c.entry()) } }

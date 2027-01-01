@@ -38,6 +38,30 @@ class SearchTest {
         val b = Entry(id = "bbbbbbbb2", createdAt = 2, title = "", body = "work stuff")
         assertEquals(listOf(a, b), Search.rank(listOf(b, a), listOf("vork")).map { it.entry })
     }
+
+    @Test fun hinglishTransliterationPreservesEnglishAndPunctuation() {
+        assertEquals("Aaj meeting achchhi thi.", HinglishScript.toRoman("आज meeting अच्छी थी।"))
+        assertEquals("Karna", HinglishScript.toRoman("करना"))
+        assertEquals("Namaste duniya", HinglishScript.toRoman("नमस्ते दुनिया"))
+    }
+
+    @Test fun romanQueryMatchesDevanagariTranscriptAndViceVersa() {
+        val devEntry = "पापा की तबीयत ठीक नहीं थी, आज सुबह बहुत बारिश हुई।"
+        val normDev = Search.normalize(devEntry)
+        val romanTerms = Search.terms("papa ki tabiyat")
+        assertTrue(romanTerms.isNotEmpty())
+        assertTrue(romanTerms.all { normDev.contains(it) })
+
+        val morningTerms = Search.terms("aaj subah barish")
+        assertTrue(morningTerms.all { normDev.contains(it) })
+        assertNotNull(Search.sentenceWith(devEntry, romanTerms))
+
+        val romanEntry = "papa ne subah call kiya"
+        val normRoman = Search.normalize(romanEntry)
+        val devTerms = Search.terms("पापा सुबह")
+        assertTrue(devTerms.isNotEmpty())
+        assertTrue(devTerms.all { normRoman.contains(it) })
+    }
 }
 
 class TidyTest {

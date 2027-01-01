@@ -18,6 +18,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.AlertDialog
@@ -47,7 +49,7 @@ import app.aks.journal.AksModel
 import app.aks.journal.CaptureMode
 import kotlinx.coroutines.delay
 
-/** One screen for both capture modes: a timer, a quiet level meter, live words when speaking to text. */
+/** One screen for both capture modes: a timer, a quiet level meter, pause/resume, live words when speaking to text. */
 @Composable
 fun CaptureScreen(model: AksModel, nav: Nav) {
     val cap by model.capture.collectAsState()
@@ -60,17 +62,24 @@ fun CaptureScreen(model: AksModel, nav: Nav) {
     LaunchedEffect(Unit) {
         while (true) {
             val c = model.capture.value ?: break
-            elapsed = System.currentTimeMillis() - c.startedAt
-            level = model.level
+            val now = if (c.paused && c.pausedAtMs > 0L) c.pausedAtMs else System.currentTimeMillis()
+            elapsed = (now - c.startedAt - c.totalPausedMs).coerceAtLeast(0L)
+            level = if (c.paused) 0f else model.level
             bars.removeAt(0); bars.add(level)
             delay(120)
         }
     }
     if (current == null) return
     val voice = current.mode == CaptureMode.Voice
+    val appending = current.appendToEntryId != null
+    val headerTitle = when {
+        voice -> "Voice note"
+        appending -> "Continue speaking"
+        else -> "Speak to text"
+    }
     Column(Modifier.fillMaxSize().padding(horizontal = 24.dp)) {
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (voice) "Voice note" else "Speak to text", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            Text(headerTitle, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
             IconButton(onClick = { confirmDiscard = true }, enabled = !current.saving) { Icon(Icons.Outlined.Close, contentDescription = "Discard") }
         }
         Spacer(Modifier.height(32.dp))
@@ -83,15 +92,31 @@ fun CaptureScreen(model: AksModel, nav: Nav) {
             }
         }
         Spacer(Modifier.height(12.dp))
-        Text(current.engine, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.align(Alignment.CenterHorizontally))
+        Row(Modifier.align(Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (current.warming) {
+                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.tertiary)
+            }
+            Text(current.engine, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (current.warming) {
+            Spacer(Modifier.height(4.dp))
+            Text("Your voice is already being recorded.", style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.align(Alignment.CenterHorizontally))
+        }
         Spacer(Modifier.height(24.dp))
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (voice) {
-                Text("Recording. Speak naturally; tap the button below when you're done. You can turn this into text later.",
+                Text(if (current.paused) "Paused. Tap Resume whenever you're ready to continue."
+                    else "Recording. Speak naturally; tap Stop when you're done. You can turn this into text later.",
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
                 val words = listOf(current.text, current.partial).filter { it.isNotBlank() }.joinToString(" ")
-                Text(words.ifBlank { "Start talking. Your words appear here as AKS hears them." },
+                val placeholder = when {
+                    current.paused -> "Paused. Tap Resume to keep speaking."
+                    current.warming -> "Warming up offline speech engine… Start talking; nothing you say will be lost."
+                    else -> "Start talking. Your words appear here as AKS hears them."
+                }
+                Text(words.ifBlank { placeholder },
                     style = MaterialTheme.typography.bodyLarge,
                     color = if (words.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.verticalScroll(rememberScrollState()))
@@ -102,11 +127,39 @@ fun CaptureScreen(model: AksModel, nav: Nav) {
                 CircularProgressIndicator(Modifier.size(40.dp), color = MaterialTheme.colorScheme.tertiary)
                 Spacer(Modifier.height(10.dp)); Text("Saving…", style = MaterialTheme.typography.bodyMedium)
             } else {
-                Surface(onClick = { model.stopCapture { id -> nav.replace(Route.Open(id)) } }, shape = CircleShape,
-                    color = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(80.dp).semantics { contentDescription = "Stop and save" }) {
-                    Box(contentAlignment = Alignment.Center) { Icon(Icons.Filled.Stop, null, tint = MaterialTheme.colorScheme.onTertiary, modifier = Modifier.size(32.dp)) }
+                Row(horizontalArrangement = Arrangement.spacedBy(32.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        val pauseLabel = if (current.paused) "Resume" else "Pause"
+                        Surface(
+                            onClick = { model.togglePauseCapture() },
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.size(64.dp).semantics { contentDescription = pauseLabel },
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(if (current.paused) Icons.Filled.PlayArrow else Icons.Filled.Pause, null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(28.dp))
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Text(pauseLabel, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        val stopLabel = if (appending) "Stop and add" else "Stop and save"
+                        Surface(
+                            onClick = { model.stopCapture { id -> if (appending) nav.back() else nav.replace(Route.Open(id)) } },
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.size(80.dp).semantics { contentDescription = stopLabel },
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Filled.Stop, null, tint = MaterialTheme.colorScheme.onTertiary, modifier = Modifier.size(32.dp))
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Text(stopLabel, style = MaterialTheme.typography.labelLarge)
+                    }
                 }
-                Spacer(Modifier.height(10.dp)); Text("Stop and save", style = MaterialTheme.typography.labelLarge)
             }
         }
     }

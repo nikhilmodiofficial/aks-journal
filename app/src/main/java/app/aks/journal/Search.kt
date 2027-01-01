@@ -17,13 +17,30 @@ object Search {
         "और", "का", "की", "के", "है", "था", "थी", "में", "से", "को", "क्या", "कब", "मैंने", "मेरे", "मेरा",
     ).map(::fold).toSet()
 
-    /** Lowercase, then fold common Roman-Hindi spelling variants onto one form. */
-    fun normalize(text: String): String = tokensOf(text).joinToString(" ")
+    /** Lowercase, then fold common Roman-Hindi spelling variants onto one form.
+     * For Devanagari words, emits both the Devanagari token and its folded Roman form so
+     * Roman Hinglish queries ("papa ki tabiyat") find Devanagari transcripts and vice versa. */
+    fun normalize(text: String): String = buildList {
+        for (raw in Regex("[\\p{L}\\p{M}\\p{N}]+").findAll(text.lowercase(java.util.Locale.ROOT)).map { it.value }) {
+            val f = fold(raw)
+            add(f)
+            if (raw.any { it in '\u0900'..'\u097F' }) {
+                val rom = fold(HinglishScript.toRoman(raw).lowercase(java.util.Locale.ROOT))
+                if (rom.isNotEmpty() && rom != f) add(rom)
+            }
+        }
+    }.joinToString(" ")
 
-    fun terms(query: String): List<String> = tokensOf(query).filter { it !in stop && it !in dateWords && it.length >= 2 }
-
-    private fun tokensOf(text: String): List<String> =
-        Regex("[\\p{L}\\p{M}\\p{N}]+").findAll(text.lowercase()).map { fold(it.value) }.toList()
+    fun terms(query: String): List<String> = Regex("[\\p{L}\\p{M}\\p{N}]+")
+        .findAll(query.lowercase(java.util.Locale.ROOT))
+        .map { it.value }
+        .map { raw ->
+            if (raw.any { it in '\u0900'..'\u097F' }) {
+                fold(HinglishScript.toRoman(raw).lowercase(java.util.Locale.ROOT)).ifEmpty { fold(raw) }
+            } else fold(raw)
+        }
+        .filter { it !in stop && it !in dateWords && it.length >= 2 }
+        .toList()
 
     internal fun fold(word: String): String {
         if (word.any { it in 'ऀ'..'ॿ' }) return word
@@ -130,7 +147,10 @@ object Search {
         val flat = body.replace(Regex("\\s+"), " ").trim()
         if (flat.length <= width) return flat
         val words = flat.split(' ')
-        val hit = words.indexOfFirst { w -> terms.any { fold(w.lowercase().filter(Char::isLetterOrDigit)).startsWith(it) } }.coerceAtLeast(0)
+        val hit = words.indexOfFirst { w ->
+            val normed = normalize(w).split(' ')
+            terms.any { t -> normed.any { it.startsWith(t) } }
+        }.coerceAtLeast(0)
         val from = (hit - 8).coerceAtLeast(0)
         val text = words.drop(from).joinToString(" ").take(width)
         return (if (from > 0) "…" else "") + text + "…"

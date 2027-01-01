@@ -56,7 +56,8 @@ const val PREF_LOCK = "app_lock_enabled"
 const val PREF_LOCK_AFTER = "lock_after_seconds"
 const val PREF_SECURE = "screen_protection_enabled"
 const val PREF_THEME = "theme" // "system" | "light" | "dark"
-const val PREF_SPEECH_LANG = "speech_language" // BCP-47 tag for TinyASR ("en-IN" | "hi-IN")
+const val PREF_SPEECH_LANG = "speech_language" // "hinglish" | "en-IN" | "hi-IN"
+const val PREF_HINGLISH_ROMAN = "hinglish_roman" // true -> Roman Hinglish, false -> Devanagari + English
 
 @Composable
 fun SubHeader(title: String, nav: Nav) {
@@ -131,11 +132,23 @@ fun SettingsScreen(model: AksModel, host: Host, nav: Nav) {
                         }
                     }
                     Text(when (lang) {
-                        "hinglish" -> "Captures mixed Hindi + English: runs Hindi live with an automatic English silent-drop rescue, and merges both models on saved voice notes."
+                        "hinglish" -> "Captures mixed Hindi + English: runs parallel Hindi & English streams with acoustic language arbitration."
                         "hi-IN" -> "Uses the bundled TinyASR Hindi model (Devanagari) for live speak-to-text and voice notes."
                         else -> "Uses the bundled TinyASR English model for live speak-to-text and voice notes."
                     },
                         style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+                    if (lang == "hinglish") {
+                        var roman by remember { mutableStateOf(p.getBoolean(PREF_HINGLISH_ROMAN, false)) }
+                        Spacer(Modifier.height(12.dp))
+                        Text("Hinglish script", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Pick(selected = !roman, onClick = { roman = false; p.edit().putBoolean(PREF_HINGLISH_ROMAN, false).apply() }, label = "Devanagari + English")
+                            Pick(selected = roman, onClick = { roman = true; p.edit().putBoolean(PREF_HINGLISH_ROMAN, true).apply() }, label = "Roman (aaj meeting)")
+                        }
+                        Text("Roman script is easier to edit with an English keyboard. Search works across both scripts.",
+                            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+                    }
                     Spacer(Modifier.height(8.dp))
                 }
                 Line("Built-in TinyASR engine", if (engineReady) "English and Hindi TinyASR models, TinyLID language detection, Silero VAD and TinyPar are bundled inside AKS, so it never downloads anything."
@@ -180,7 +193,7 @@ fun SettingsScreen(model: AksModel, host: Host, nav: Nav) {
                         Pick(selected = lockAfter == s, onClick = { lockAfter = s; p.edit().putInt(PREF_LOCK_AFTER, s).apply() }, label = label)
                     }
                 }
-                Line("Hide from screenshots", "Keeps your entries out of screenshots, screen recordings and the app switcher.") {
+                Line("Hide from screenshots", "On by default. Blocks screenshots, screen recordings and app-switcher previews. Turn off if you want to take screenshots of your entries or snapshot.") {
                     Toggle(secure) { secure = it; p.edit().putBoolean(PREF_SECURE, it).apply(); host.setScreenProtection(it) }
                 }
                 Line("Privacy and terms", "What AKS stores, and what it never does.") { TextButton(onClick = { nav.go(Route.Privacy) }) { Text("Read") } }
@@ -395,9 +408,9 @@ fun StorageScreen(model: AksModel, nav: Nav) {
             }
         }
         if (voiceOnly.isNotEmpty()) item { Text("Recordings without text", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(start = 8.dp, top = 28.dp, bottom = 4.dp)) }
-        items(voiceOnly, key = { it.id }) { e -> StorageRow(e, converting[e.id], "Turn into text", engineReady, onOpen = { nav.go(Route.Open(e.id)) }) { model.transcribe(e.id, removeAudio = true) } }
+        items(voiceOnly, key = { it.id }) { e -> StorageRow(e, converting[e.id], "Turn into text", engineReady, onOpen = { nav.go(Route.Open(e.id)) }, onCancel = { model.cancelTranscribe(e.id) }) { model.transcribe(e.id, removeAudio = true) } }
         if (both.isNotEmpty()) item { Text("Recordings that already have text", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(start = 8.dp, top = 28.dp, bottom = 4.dp)) }
-        items(both, key = { it.id }) { e -> StorageRow(e, null, "Delete audio", true, onOpen = { nav.go(Route.Open(e.id)) }) { model.removeAudio(e.id) } }
+        items(both, key = { it.id }) { e -> StorageRow(e, null, "Delete audio", true, onOpen = { nav.go(Route.Open(e.id)) }, onCancel = {}) { model.removeAudio(e.id) } }
         if (voiceOnly.isEmpty() && both.isEmpty()) item { Text("No recordings on this phone.", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(8.dp, 24.dp)) }
         item { Spacer(Modifier.height(32.dp)) }
     }
@@ -407,7 +420,7 @@ fun StorageScreen(model: AksModel, nav: Nav) {
 }
 
 @Composable
-private fun StorageRow(e: app.aks.journal.Entry, progress: Float?, action: String, enabled: Boolean, onOpen: () -> Unit, onAction: () -> Unit) {
+private fun StorageRow(e: app.aks.journal.Entry, progress: Float?, action: String, enabled: Boolean, onOpen: () -> Unit, onCancel: () -> Unit, onAction: () -> Unit) {
     Column(Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(horizontal = 8.dp, vertical = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -416,6 +429,7 @@ private fun StorageRow(e: app.aks.journal.Entry, progress: Float?, action: Strin
                     style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (progress == null) TextButton(onClick = onAction, enabled = enabled) { Text(action) }
+            else TextButton(onClick = onCancel) { Text("Cancel") }
         }
         progress?.let { LinearProgressIndicator(progress = { it }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp), color = MaterialTheme.colorScheme.tertiary) }
     }

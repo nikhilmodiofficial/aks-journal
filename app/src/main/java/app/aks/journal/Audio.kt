@@ -73,6 +73,7 @@ class Player {
 class Recorder(private val cacheDir: File) {
     @Volatile var level = 0f; private set
     @Volatile var running = false; private set
+    @Volatile var paused = false; private set
     /** Every buffer as it arrives (for a live recogniser). Can be set or cleared while recording. */
     @Volatile var onPcm: ((ShortArray, Int) -> Unit)? = null
     /** ~6-12 s windows cut at a pause (for the speech pack). Can be set or cleared while recording. */
@@ -102,6 +103,7 @@ class Recorder(private val cacheDir: File) {
                     val n = record.read(buf, 0, buf.size)
                     if (n <= 0) { if (n < 0 && ++errors > 50) break; Thread.sleep(20); continue }
                     errors = 0
+                    if (paused) { level = 0f; silencedMs = 0; continue }
                     bytes.clear(); for (i in 0 until n) bytes.putShort(buf[i])
                     stream.write(bytes.array(), 0, n * 2); stream.flush()
                     var peak = 0; for (i in 0 until n) peak = max(peak, abs(buf[i].toInt()))
@@ -122,8 +124,11 @@ class Recorder(private val cacheDir: File) {
         }.apply { name = "aks-recorder"; start() }
     }
 
+    fun pause() { paused = true; level = 0f }
+    fun resume() { paused = false }
+
     /** Stops and returns the PCM file (already complete on disk). */
-    fun stop(): File? { running = false; thread?.join(2_000); thread = null; level = 0f; return pcmFile }
+    fun stop(): File? { running = false; paused = false; thread?.join(2_000); thread = null; level = 0f; return pcmFile }
 }
 
 object AudioCodec {
