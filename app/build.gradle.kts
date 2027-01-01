@@ -95,7 +95,7 @@ dependencies {
     implementation("org.tukaani:xz:1.10")
 
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.json:json:20240303")
+    testImplementation("org.json:json:20260814")
 }
 
 // Everything AKS needs to understand speech and meaning ships inside the APK, pinned to exact
