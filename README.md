@@ -18,7 +18,7 @@ Most journaling and voice-note apps upload your most personal thoughts to cloud 
 - **Zero network access, mechanically enforced:** `INTERNET`, `ACCESS_NETWORK_STATE`, and `ACCESS_WIFI_STATE` are stripped from `AndroidManifest.xml` via `tools:node="remove"` and verified on every built APK in CI.
 - **Hardware-backed local encryption:** Entries live in a **SQLCipher** database whose random 256-bit key is wrapped by **Android Keystore (AES-256-GCM)**. Voice recordings are encrypted per file.
 - **100% on-device speech-to-text (no Google Speech / ML Kit):** Powered natively by **TinyASR** (Rust + ARM64 NEON JNI) with bundled English, Hindi, TinyLID, Silero VAD, and TinyPar models.
-- **Built for real Hinglish & long recordings:** Live Hinglish mode runs the Hindi model with personal-vocabulary context biasing and a 10-second ring-buffer silent-drop rescue; saved voice notes stream in constant RAM (~640 KB heap, multi-hour capable) and merge Hindi + English passes by timestamp.
+- **Built for real Hinglish & long recordings:** Dual-Stream Acoustic-Gated Hinglish Fusion runs parallel Hindi + English TinyASR streams with turn-level acoustic TinyLID arbitration, millisecond mid-sentence gap splicing, and curated + personal vocabulary context biasing; saved voice notes stream in constant RAM (~640 KB heap, multi-hour capable) with per-span windowed TinyLID verification.
 - **Private meaning search (not generative AI):** Hybrid keyword + static embedding search (`potion-base-8M`, 7.7 MB int8) finds past entries by meaning. Answers are always your own highlighted sentences—nothing is ever generated.
 
 ---

@@ -228,6 +228,70 @@ object AudioCodec {
         } finally { runCatching { codec.stop() }; codec.release(); ex.release() }
     }
 
+    /**
+     * Decodes only the audio window [startSec, endSec] (capped at 30 s) as 16 kHz mono float
+     * samples by seeking directly in the container. Used for per-span TinyLID verification on
+     * multi-hour recordings without loading the full file into RAM.
+     */
+    fun decodeWindow(file: File, startSec: Float, endSec: Float): FloatArray {
+        val loSec = startSec.coerceAtLeast(0f)
+        val hiSec = minOf(endSec, loSec + 30f)
+        if (hiSec <= loSec) return FloatArray(0)
+        val startUs = (loSec * 1_000_000f).toLong()
+        val endUs = (hiSec * 1_000_000f).toLong()
+        val seekUs = (maxOf(0f, loSec - 0.15f) * 1_000_000f).toLong()
+
+        val ex = MediaExtractor().apply { setDataSource(file.path) }
+        val t = (0 until ex.trackCount).first { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)!!.startsWith("audio/") }
+        ex.selectTrack(t)
+        ex.seekTo(seekUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+        val fmt = ex.getTrackFormat(t)
+        val codec = try { MediaCodec.createDecoderByType(fmt.getString(MediaFormat.KEY_MIME)!!) } catch (e: Exception) { ex.release(); throw e }
+        try {
+            codec.configure(fmt, null, null, 0); codec.start()
+            var rate = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE); var channels = fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            val maxSamples = SAMPLE_RATE * 30
+            val out = FloatBuf(); val info = MediaCodec.BufferInfo(); var inDone = false
+            var phase = 0.0; var acc = 0f; var count = 0
+            while (out.length < maxSamples) {
+                if (!inDone) {
+                    val i = codec.dequeueInputBuffer(10_000)
+                    if (i >= 0) {
+                        val n = ex.readSampleData(codec.getInputBuffer(i)!!, 0)
+                        val pts = ex.sampleTime
+                        if (n < 0 || pts > endUs + 200_000L) {
+                            codec.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM); inDone = true
+                        } else {
+                            codec.queueInputBuffer(i, 0, n, pts, 0); ex.advance()
+                        }
+                    }
+                }
+                val o = codec.dequeueOutputBuffer(info, 10_000)
+                if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    rate = codec.outputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE); channels = codec.outputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                } else if (o >= 0) {
+                    val pts = info.presentationTimeUs
+                    if (pts + 100_000L >= startUs && pts <= endUs) {
+                        val s = codec.getOutputBuffer(o)!!.order(ByteOrder.nativeOrder()).asShortBuffer()
+                        val step = SAMPLE_RATE.toDouble() / rate
+                        while (s.remaining() >= channels && out.length < maxSamples) {
+                            var sum = 0f; repeat(channels) { sum += s.get() }
+                            acc += sum / channels / 32768f; count++; phase += step
+                            if (phase >= 1.0) {
+                                val sample = acc / count
+                                out.add(sample); acc = 0f; count = 0; phase -= 1.0
+                                while (phase >= 1.0 && out.length < maxSamples) { out.add(sample); phase -= 1.0 }
+                            }
+                        }
+                    }
+                    codec.releaseOutputBuffer(o, false)
+                    if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0 || pts > endUs) break
+                }
+            }
+            return out.toArray()
+        } finally { runCatching { codec.stop() }; codec.release(); ex.release() }
+    }
+
     /** Any stored recording (M4A, or WebM/Opus from the old app) -> 16 kHz mono floats. */
     fun decodeToPcm(file: File): FloatArray {
         val out = FloatBuf()
@@ -248,6 +312,7 @@ object AudioCodec {
 
     private class FloatBuf {
         private var data = FloatArray(SAMPLE_RATE * 60); private var size = 0
+        val length get() = size
         fun add(v: Float) { if (size == data.size) data = data.copyOf(size * 2); data[size++] = v }
         fun toArray() = data.copyOf(size)
     }

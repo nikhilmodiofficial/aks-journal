@@ -326,8 +326,10 @@ Java_app_aks_journal_TinyAsrNative_nativeLidDetect(
     int32_t rc = tinylid_detect(m, buf, (size_t)len, cand, lang_out, sizeof lang_out, &prob);
     (*env)->ReleaseFloatArrayElements(env, pcm, buf, JNI_ABORT);
     if (cand != NULL) (*env)->ReleaseStringUTFChars(env, candidatesStr, cand);
-    if (rc != 1 || lang_out[0] == '\0' || prob < 0.35f) return NULL;
-    return to_utf8_bytes(env, lang_out);
+    if (rc != 1 || lang_out[0] == '\0') return NULL;
+    char res[64];
+    snprintf(res, sizeof res, "%s:%.4f", lang_out, prob);
+    return to_utf8_bytes(env, res);
 }
 
 JNIEXPORT void JNICALL

@@ -6,7 +6,7 @@ All notable changes to AKS are documented in this file. The format follows [Keep
 
 ### Added
 - **Native on-device TinyASR engine** (Rust + C/JNI) replacing both Android's on-device `SpeechRecognizer` and the Shruti WebView/WASM runtime.
-- **Hinglish mode (default)** combining live Hindi transcription with personal-journal context biasing (`tinyasr_session_set_context`), a 10-second rolling silent-drop watchdog for English stretches, and dual-model timestamped segment merging (`HinglishMerger`) for saved voice notes.
+- **Dual-Stream Acoustic-Gated Hinglish Fusion (default)** combining parallel Hindi + English live streams, turn-level acoustic TinyLID arbitration, sub-turn millisecond timestamp gap splicing (rescuing mid-sentence language switches), curated + personal-journal context biasing, and windowed per-span TinyLID merging (`HinglishMerger`) for saved voice notes.
 - **Bundled TinyLID (`tinylid.bin`)**, Silero VAD (`silero_vad.onnx`), and TinyPar (`tinypar.tpar`) for automatic language identification, punctuation, and paragraphing.
 - **Streaming `MediaCodec` audio decoding (`AudioCodec.decodeToPcmStream`)** so multi-hour voice notes transcribe in constant ~640 KB heap memory.
 - **Background model pre-warming** on startup, adaptive `lowCpu` mode, and reference-counted native handles (`NativeLease`) for safe concurrent sessions.
