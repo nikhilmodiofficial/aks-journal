@@ -19,9 +19,9 @@ object HinglishScript {
         'प' to "p", 'फ' to "ph", 'ब' to "b", 'भ' to "bh", 'म' to "m",
         'य' to "y", 'र' to "r", 'ल' to "l", 'ळ' to "l", 'व' to "v",
         'श' to "sh", 'ष' to "sh", 'स' to "s", 'ह' to "h",
-        // Precomposed nukta forms
-        'क़' to "q", 'ख़' to "kh", 'ग़' to "gh", 'ज़' to "z",
-        'ड़' to "r", 'ढ़' to "rh", 'फ़' to "f", 'य़' to "y",
+        // Precomposed nukta forms (explicit Unicode escapes to avoid decomposed 2-char literals)
+        '\u0958' to "q", '\u0959' to "kh", '\u095A' to "gh", '\u095B' to "z",
+        '\u095C' to "r", '\u095D' to "rh", '\u095E' to "f", '\u095F' to "y",
     )
 
     private val NUKTA_MAP = mapOf(
